@@ -31,6 +31,7 @@
 | `ui/view.blood`, `ui/pages.blood`, `ui/storage_pages.blood` | Window shell and one function per page |
 | `report.blood`, `live_check.blood`, `bench/` | Diagnostics and benchmarks |
 | `elevation.blood`, `elevation_native.c`, `storage/helper/` | Elevated, on-request reading of SATA health |
+| `ui/scrollbar.blood` | Scroll bar shared by every page. The window loop in `app.blood` keeps it in step |
 | `scan_worker.blood`, `ui/scan_card.blood` | Surface scan through the elevated helper, on its own task |
 | `storage/`, `storage/probe/` | Storage diagnostics library and probe; see `docs/storage-architecture.md`. Used by the desktop program |
 

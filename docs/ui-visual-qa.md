@@ -18,6 +18,7 @@ Checked on 2027-01-01 from real captures of the running window, at 150% scaling 
 | Process search | Pass; "chrome" filtered 298 rows to 27 |
 | Settings survive a restart | Pass |
 | Tooltips | Pass |
+| Scroll bar: wheel, drag, track click, Home, End, Page Up and Page Down keys | Pass in the dark theme, except Page Up, which has only a unit test. Hidden on a page that fits. Light theme not checked |
 | Close button | Clean exit, code 0 |
 | UI thread response over 30 s | p50 0.2 ms, p95 0.57 ms, p99 1.45 ms, max 45.5 ms, no timeouts |
 

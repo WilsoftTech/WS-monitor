@@ -1,0 +1,61 @@
+namespace wilsoft_monitor
+
+fn at(offset: f32) -> ScrollMetrics { ScrollMetrics { offset: offset, view: 500.0, content: 2000.0 } }
+
+fn close_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+fn drag_event(kind: ui.DragKind, start_y: f32, y: f32) -> ui.DragEvent {
+    ui.DragEvent { kind: kind, x: 0.0, y: y, start_x: 0.0, start_y: start_y, dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 100.0, 14.0, 400.0) }
+}
+
+test "a page that fits has no scroll bar" {
+    assert scroll_thumb(ScrollMetrics { offset: 0.0, view: 500.0, content: 500.0 }, 400.0) is .None
+    assert scroll_thumb(ScrollMetrics { offset: 0.0, view: 500.0, content: 500.5 }, 400.0) is .None
+    assert scroll_thumb(ScrollMetrics { offset: 0.0, view: 0.0, content: 0.0 }, 400.0) is .None
+}
+
+test "the thumb shows the visible share and reaches both ends" {
+    assert scroll_thumb(at(0.0), 400.0) is .Some(t) && close_to(t.top, 0.0) && close_to(t.height, 100.0)
+    assert scroll_thumb(at(750.0), 400.0) is .Some(t) && close_to(t.top, 150.0)
+    assert scroll_thumb(at(1500.0), 400.0) is .Some(t) && close_to(t.top + t.height, 400.0)
+    assert scroll_thumb(at(9999.0), 400.0) is .Some(t) && close_to(t.top + t.height, 400.0)
+}
+
+test "the thumb stays large enough to grab on a very long page" {
+    let m = ScrollMetrics { offset: 99500.0, view: 500.0, content: 100000.0 }
+    assert scroll_thumb(m, 400.0) is .Some(t) && close_to(t.height, 36.0) && close_to(t.top + t.height, 400.0)
+    assert scroll_thumb(m, 20.0) is .Some(t) && close_to(t.height, 20.0) && close_to(t.top, 0.0)
+}
+
+test "grabbing the thumb does not move the page and dragging covers all of it" {
+    let s = ScrollState.new()
+    s.metrics = at(750.0)
+    s.on_drag(drag_event(.Start, 300.0, 300.0))
+    assert s.wanted is .Some(y) && close_to(y, 750.0)
+    s.metrics = at(900.0)
+    s.on_drag(drag_event(.Move, 300.0, 330.0))
+    assert s.wanted is .Some(y) && close_to(y, 900.0)
+    s.on_drag(drag_event(.Move, 300.0, 9000.0))
+    assert s.wanted is .Some(y) && close_to(y, 1500.0)
+    s.on_drag(drag_event(.Move, 300.0, -9000.0))
+    assert s.wanted is .Some(y) && close_to(y, 0.0)
+    s.on_drag(drag_event(.End, 300.0, 300.0))
+    assert s.drag is .None
+    s.wanted = .None
+    s.on_drag(drag_event(.Move, 300.0, 330.0))
+    assert s.wanted is .None
+}
+
+test "pressing the track brings the thumb to the pointer" {
+    assert close_to(drag_start(at(0.0), 400.0, 200.0), 750.0)
+    assert close_to(drag_start(at(0.0), 400.0, 399.0), 1500.0)
+    assert close_to(drag_start(at(1500.0), 400.0, 5.0), 0.0)
+}
+
+test "paging keys stay inside the page" {
+    assert close_to(jump_to(at(0.0), .PageDown), 450.0)
+    assert close_to(jump_to(at(1400.0), .PageDown), 1500.0)
+    assert close_to(jump_to(at(100.0), .PageUp), 0.0)
+    assert close_to(jump_to(at(700.0), .Top), 0.0)
+    assert close_to(jump_to(at(700.0), .Bottom), 1500.0)
+}

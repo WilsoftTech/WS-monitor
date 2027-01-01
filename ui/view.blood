@@ -10,6 +10,7 @@ pub fn draw_monitor(state: AppState, mut v: ui.View<AppMsg>) {
         } else {
             draw_sidebar(state, p, mut v)
             draw_content(state, p, mut v)
+            draw_scrollbar(state, p, mut v)
         }
     }
 }
@@ -54,8 +55,8 @@ priv fn draw_nav_button(p: Palette, mut v: ui.View<AppMsg>, n: NavSection, activ
 priv fn draw_content(state: AppState, p: Palette, mut v: ui.View<AppMsg>) {
     let l = page_layout(v.width())
     // A scroll key per page gives each page its own scroll position.
-    v.scroll("scroll_${nav_name(state.active_nav)}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("content", ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP, pad: ui.Insets.all(PAGE_PAD) }) { mut v =>
+    v.scroll(page_scroll_key(state.active_nav), ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP, pad: ui.Insets { left: PAGE_PAD, top: PAGE_PAD, right: PAGE_PAD - SCROLLBAR_WIDTH, bottom: PAGE_PAD } }) { mut v =>
             draw_header(state, p, mut v)
             match state.active_nav {
                 NavSection.Overview => draw_overview(state, p, l, mut v)

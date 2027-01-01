@@ -18,6 +18,8 @@ pub enum AppMsg {
     /// Asks Windows for consent, then scans one disk with the elevated helper.
     StartScan { pub path: str, pub mode: wilsoft_storage.ScanMode }
     CancelScan
+    ScrollDrag { pub event: ui.DragEvent }
+    ScrollTo { pub jump: ScrollJump }
     Quit
 }
 
@@ -52,6 +54,7 @@ pub struct AppState {
     pub profile: ProfileMode
     pub telemetry: Telemetry
     pub storage: StorageState
+    pub scroll: ScrollState
     pub now_ns: u64
     pub dropped: u64
     pub search: str
@@ -88,6 +91,7 @@ pub fn app_state_with(base: MonitorConfig, settings: UserSettings, status: Setti
         profile: .Full
         telemetry: Telemetry.new(cfg.history_capacity, cfg.refresh_interval_ms * NS_PER_MS)
         storage: StorageState.new()
+        scroll: ScrollState.new()
         now_ns: std.perf.now_ns()
         dropped: 0
         search: ""
@@ -166,7 +170,12 @@ pub fn app_change_settings(mut state: AppState, settings: UserSettings) {
 /// Handles messages that only change state. Returns true when it handled the message.
 pub fn app_update(mut state: AppState, move msg: AppMsg) {
     match move msg {
-        AppMsg.SelectNav { section } => state.active_nav = section
+        AppMsg.SelectNav { section } => {
+            state.active_nav = section
+            state.scroll = ScrollState.new()
+        }
+        AppMsg.ScrollDrag { event } => state.scroll.on_drag(event)
+        AppMsg.ScrollTo { jump } => state.scroll.wanted = .Some(jump_to(state.scroll.metrics, jump))
         AppMsg.Search { text } => {
             state.search = text
             state.process_page = 0
@@ -223,13 +232,28 @@ priv fn register_fonts(mut runner: ui.app.Runner<ui.app.Main, AppMsg>) needs { u
     for face in [ui.FACE_MONO, ui.FACE_TABULAR_MONO] { runner.font(face, "JetBrains Mono, Consolas", 0u8) }
 }
 
+/// Reads the page position from the window, and draws the bar again if it moved.
+priv fn refresh_scrollbar(mut runner: ui.app.Runner<ui.app.Main, AppMsg>, mut state: AppState) -> bool {
+    let .Some(at) = runner.find_slot(ui.app.MAIN) else { return false }
+    let now_ns = runner.now_ns()
+    let leased = runner.take_slot(at)
+    let .Some(slot) = move leased else { return false }
+    let moved = sync_scroll(mut state, mut slot.session.scene, now_ns)
+    runner.restore_slot(at, move slot)
+    if moved { runner.invalidate(ui.app.MAIN) }
+    moved
+}
+
 priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, disks: std.sync.Channel<StorageUpdate>, disk_ctl: StorageControl, asks: std.sync.Channel<SmartRequest>, answers: std.sync.Channel<SmartAnswer>, scans: ScanLink, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let runner: ui.app.Runner<ui.app.Main, AppMsg> = ui.app.Runner.open()
     defer runner.close()
     register_fonts(mut runner)
+    let size = ui.WindowInfo {}
     loop {
         let quit_now = false
+        let changed = false
         let keep_going = runner.next(mut state, configure_shell, draw_shell, { mut s, move msg, mut _cmds =>
+            changed = true
             match move msg {
                 AppMsg.Tick => {
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
@@ -267,6 +291,13 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
             }
         })
         if quit_now { runner.request_quit() }
+        if runner.window(ui.app.MAIN) is .Some(now) && now != size {
+            size = now
+            changed = true
+        }
+        // A turn draws first and then waits for input, so sizes changed by this turn are known only after the
+        // next one draws. Skipping its wait keeps the bar in step with the page.
+        if refresh_scrollbar(mut runner, mut state) || changed { runner.wake_now() }
         if !keep_going { break }
     }
     if runner.open_error_count() > 0 { 2u8 } else { 0u8 }

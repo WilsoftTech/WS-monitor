@@ -1,6 +1,7 @@
 <#
 Starts the desktop app on a page, optionally clicks points in its own window, and saves PNG captures.
--Clicks is a list of "x,y" in window points (96 DPI units), or "wheel,N" to scroll N steps (negative is down), or "wait,N" for N seconds. One capture is taken before the first
+-Clicks is a list of "x,y" in window points (96 DPI units), or "wheel,N" to scroll N steps (negative is down), or "wait,N" for N seconds,
+or "drag,x,y1,y2" to drag vertically, or "key,N" to press the virtual key N (34 is Page Down). One capture is taken before the first
 click and one after each. Input is posted to this app's window only; the desktop is never captured.
 #>
 param([Parameter(Mandatory)][string]$Exe, [string]$Page='storage', [string[]]$Clicks=@(), [Parameter(Mandatory)][string]$Out, [int]$Settle=5, [int]$W=0, [int]$H=0)
@@ -39,6 +40,15 @@ try {
     $n++; $q=$c.Split(",")
     if($q[0] -eq "wheel"){ Send-Wheel ([int]$q[1]); [Cap]::Save($h,"$Out-$n.png"); continue }
     if($q[0] -eq "wait"){ Start-Sleep ([int]$q[1]); [Cap]::Save($h,"$Out-$n.png"); continue }
+    if($q[0] -eq "key"){ foreach($m in 0x100,0x101){ [void][Cap]::PostMessage($h,$m,[IntPtr][int]$q[1],[IntPtr]0) }; Start-Sleep -Milliseconds 500; [Cap]::Save($h,"$Out-$n.png"); continue }
+    if($q[0] -eq "drag"){
+      $x=[int]([double]$q[1]*$s); $a=[int]([double]$q[2]*$s); $b=[int]([double]$q[3]*$s)
+      $at={ param($y) [IntPtr](($y -shl 16) -bor $x) }
+      foreach($m in @(0x200,0),@(0x201,1)){ [void][Cap]::PostMessage($h,$m[0],[IntPtr]$m[1],(& $at $a)); Start-Sleep -Milliseconds 60 }
+      for($i=1;$i -le 8;$i++){ [void][Cap]::PostMessage($h,0x200,[IntPtr]1,(& $at ([int]($a+($b-$a)*$i/8)))); Start-Sleep -Milliseconds 40 }
+      Start-Sleep -Milliseconds 200; [Cap]::Save($h,"$Out-$n.png")
+      [void][Cap]::PostMessage($h,0x202,[IntPtr]0,(& $at $b)); Start-Sleep -Milliseconds 300; continue
+    }
     $l=[IntPtr](([int]([double]$q[1]*$s) -shl 16) -bor [int]([double]$q[0]*$s))
     foreach($m in @(0x200,0),@(0x201,1),@(0x202,0)){ [void][Cap]::PostMessage($h,$m[0],[IntPtr]$m[1],$l); Start-Sleep -Milliseconds 40 }
     Start-Sleep -Milliseconds 1200; [Cap]::Save($h,"$Out-$n.png")
