@@ -1,0 +1,24 @@
+namespace wilsoft_monitor
+
+/// Abstract platform collector service.
+/// Production code provides the native Win32 collector; tests provide deterministic fakes.
+pub service SystemProbe {
+    fn read_host_info() -> HostInfo
+    fn read_raw_sample() -> RawSample
+}
+
+/// Deterministic layer for tests and offline verification.
+pub layer StaticProbe(host: HostInfo, sample: RawSample): SystemProbe {
+    fn read_host_info() -> HostInfo {
+        clone_host_info(host)
+    }
+    fn read_raw_sample() -> RawSample {
+        RawSample {
+            timestamp_ns: sample.timestamp_ns
+            cpu_counters: sample.cpu_counters
+            memory: sample.memory
+            uptime_ms: sample.uptime_ms
+            collection_latency_ns: sample.collection_latency_ns
+        }
+    }
+}

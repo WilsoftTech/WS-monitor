@@ -1,0 +1,62 @@
+namespace wilsoft_monitor
+
+test "config defaults and normalization clamp invalid values" {
+    let d = default_config()
+    assert d.refresh_interval_ms == 1000
+    assert d.history_capacity == 60
+
+    let bad = MonitorConfig {
+        refresh_interval_ms: 10
+        history_capacity: 2
+        cpu_warn_pct: 95.0
+        cpu_crit_pct: 50.0
+        mem_warn_pct: -5.0
+        mem_crit_pct: 150.0
+        window_width: 300.0
+        window_height: 200.0
+    }
+    let norm = normalize_config(bad)
+    assert norm.refresh_interval_ms == MIN_REFRESH_MS
+    assert norm.history_capacity == MIN_HISTORY_CAPACITY
+    assert norm.cpu_crit_pct == 95.0
+    assert norm.mem_warn_pct == 0.0
+    assert norm.mem_crit_pct == 100.0
+    assert norm.window_width == 760.0
+    assert norm.window_height == 520.0
+}
+
+test "env parsers handle missing invalid and overflow" {
+    assert parse_env_u64(.None, 1000, 250, 60000) == 1000
+    assert parse_env_u64(.Some(""), 1000, 250, 60000) == 1000
+    assert parse_env_u64(.Some("not-a-number"), 1000, 250, 60000) == 1000
+    assert parse_env_u64(.Some("99999999999999999999999999"), 1000, 250, 60000) == 1000
+    assert parse_env_u64(.Some("2000"), 1000, 250, 60000) == 2000
+    assert parse_env_u64(.Some("10"), 1000, 250, 60000) == 250
+}
+
+test "static probe layer returns deterministic host info and sample" {
+    let host = HostInfo {
+        environment: HostEnvironment.WslGuest
+        os_name: "Ubuntu"
+        os_version: "24.04"
+        os_build: "6.6"
+        architecture: "x86_64"
+        hostname: "test-host"
+        cpu_model: "Test CPU"
+        logical_processors: .Available { value: 8 }
+    }
+    let sample = RawSample {
+        timestamp_ns: 42
+        cpu_counters: .Unavailable { reason: .NotYetSampled }
+        memory: .Unavailable { reason: .NotYetSampled }
+        uptime_ms: .Unavailable { reason: .NotYetSampled }
+        collection_latency_ns: 0
+    }
+    provide { StaticProbe(host, sample) } {
+        let info = SystemProbe.read_host_info()
+        let raw = SystemProbe.read_raw_sample()
+        assert info.environment == HostEnvironment.WslGuest
+        assert info.hostname == "test-host"
+        assert raw.timestamp_ns == 42
+    }
+}

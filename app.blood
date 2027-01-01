@@ -1,0 +1,155 @@
+namespace wilsoft_monitor
+
+@derive(Copy, Eq)
+pub enum AppMsg {
+    Tick
+    ManualRefresh
+    SelectNav { pub section: NavSection }
+    Quit
+}
+
+/// Complete mutable desktop application state.
+pub struct AppState {
+    pub config: MonitorConfig
+    pub engine: MonitorEngine
+    pub snapshot: SystemSnapshot
+    pub active_nav: NavSection
+}
+
+pub fn app_state_new(cfg: MonitorConfig) -> AppState needs { SystemProbe } {
+    let engine = engine_new(cfg)
+    let host = SystemProbe.read_host_info()
+    let raw = SystemProbe.read_raw_sample()
+    let snap = engine_ingest(mut engine, host, raw)
+    AppState {
+        config: normalize_config(cfg)
+        engine: engine
+        snapshot: snap
+        active_nav: NavSection.Overview
+    }
+}
+
+pub fn app_refresh(mut state: AppState) needs { SystemProbe } {
+    let host = clone_host_info(state.snapshot.host)
+    let raw = SystemProbe.read_raw_sample()
+    state.snapshot = engine_ingest(mut state.engine, host, raw)
+}
+
+/// Configures the native desktop window and 1 Hz refresh timer.
+pub fn configure_shell(state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
+    let spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.Standard {
+            initial_size: ui.Size { w: state.config.window_width, h: state.config.window_height }
+            min: .Some(ui.Size { w: 760.0, h: 520.0 })
+        }
+        theme: .Dark
+        motion: ui.MotionPref.Full
+    }
+    sh.window_with(ui.app.MAIN, "Wilsoft System Monitor", spec)
+    sh.on_close(AppMsg.Quit)
+    sh.every("telemetry_tick", std.time.millis(state.config.refresh_interval_ms.to_i64()), AppMsg.Tick)
+}
+
+pub fn draw_shell(_id: ui.app.Main, state: AppState, mut v: ui.View<AppMsg>) {
+    draw_monitor(state, mut v)
+}
+
+/// Runs the native desktop window loop using Blood's `ui.app.Runner`.
+pub fn run_desktop_app(cfg: MonitorConfig) -> u8 needs { SystemProbe, ui.WindowHost } {
+    let state = app_state_new(cfg)
+    let runner: ui.app.Runner<ui.app.Main, AppMsg> = ui.app.Runner.open()
+    defer runner.close()
+
+    // Register preferred fonts with native Windows fallbacks.
+    runner.font(ui.FACE_REGULAR, "Inter, Segoe UI", 0u8)
+    runner.font(ui.FACE_MEDIUM, "Inter, Segoe UI", 0u8)
+    runner.font(ui.FACE_SEMIBOLD, "Inter, Segoe UI", 0u8)
+    runner.font(ui.FACE_BOLD, "Inter, Segoe UI", 0u8)
+    runner.font(ui.FACE_MONO, "JetBrains Mono, Consolas", 0u8)
+    runner.font(ui.FACE_TABULAR_MONO, "JetBrains Mono, Consolas", 0u8)
+
+    loop {
+        let quit_now = false
+        let keep_going = runner.next(
+            mut state,
+            configure_shell,
+            draw_shell,
+            { mut s, move msg, mut _cmds =>
+                match move msg {
+                    AppMsg.Tick => app_refresh(mut s)
+                    AppMsg.ManualRefresh => app_refresh(mut s)
+                    AppMsg.SelectNav { section } => s.active_nav = section
+                    AppMsg.Quit => quit_now = true
+                }
+            }
+        )
+        if quit_now {
+            runner.request_quit()
+        }
+        if !keep_going {
+            break
+        }
+    }
+
+    if runner.open_error_count() > 0 {
+        2u8
+    } else {
+        0u8
+    }
+}
+
+/// CLI diagnostic probe collecting consecutive live samples and printing real metrics.
+pub fn run_cli_probe(cfg: MonitorConfig, sample_count: u64) -> u8 needs { SystemProbe, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let state = app_state_new(cfg)
+    let count = if sample_count < 1 { 2 } else { sample_count }
+    for i in 1..count {
+        std.sys.Clock.sleep(std.time.millis(cfg.refresh_interval_ms.to_i64()))
+        app_refresh(mut state)
+        let _ = i
+    }
+
+    let snap = state.snapshot
+    let host = snap.host
+    let cpu_str = match snap.cpu_utilization {
+        Metric.Available { value } => "${format_percent(value.total_pct)} (user ${format_percent(value.user_pct)}, kernel ${format_percent(value.kernel_pct)}, idle ${format_percent(value.idle_pct)})"
+        Metric.Unavailable { reason } => "Unavailable (${unavailable_reason_label(reason)})"
+    }
+    let mem_str = match snap.memory {
+        Metric.Available { value } => "${format_percent(value.used_pct)} — ${format_bytes_iec(value.used_bytes)} / ${format_bytes_iec(value.total_bytes)} (avail ${format_bytes_iec(value.available_bytes)})"
+        Metric.Unavailable { reason } => "Unavailable (${unavailable_reason_label(reason)})"
+    }
+    let up_str = match snap.uptime_seconds {
+        Metric.Available { value } => format_uptime(value)
+        Metric.Unavailable { reason } => "Unavailable (${unavailable_reason_label(reason)})"
+    }
+    let procs_str = match host.logical_processors {
+        Metric.Available { value } => "$value"
+        Metric.Unavailable { reason } => "Unavailable (${unavailable_reason_label(reason)})"
+    }
+    let rss_str = match std.perf.rss_bytes() {
+        Option.Some(bytes) => format_bytes_iec(bytes)
+        Option.None => "Unavailable"
+    }
+
+    let lines: Vec<str> = [
+        "Wilsoft System Monitor — Live Probe",
+        "Environment: ${host_environment_label(host.environment)}",
+        "OS: ${host.os_name} ${host.os_version} (Build ${host.os_build})",
+        "Architecture: ${host.architecture}",
+        "Hostname: ${host.hostname}",
+        "CPU Model: ${host.cpu_model}",
+        "Logical Processors: $procs_str",
+        "Status: ${monitor_status_label(snap.status)}",
+        "CPU Utilization: $cpu_str",
+        "Memory Utilization: $mem_str",
+        "System Uptime: $up_str",
+        "Collector Latency: ${snap.collection_latency_us} us",
+        "Process RSS: $rss_str",
+        "Samples: ${snap.sample_count}",
+        ""
+    ]
+    let out = std.text.join(lines, "\n")
+
+    std.sys.Stdio.write_out(out)?
+    0u8
+}

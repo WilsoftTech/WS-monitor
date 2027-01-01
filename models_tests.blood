@@ -1,0 +1,38 @@
+namespace wilsoft_monitor
+
+test "format bytes iec covers all unit ranges" {
+    assert format_bytes_iec(512) == "512 B"
+    assert format_bytes_iec(2048) == "2.0 KiB"
+    assert format_bytes_iec(5242880) == "5.0 MiB"
+    assert format_bytes_iec(17179869184) == "16.00 GiB"
+}
+
+test "format uptime handles sub day and multi day durations" {
+    assert format_uptime(0) == "00:00:00"
+    assert format_uptime(3661) == "01:01:01"
+    assert format_uptime(90061) == "1d 01:01:01"
+}
+
+test "format percent rounds to one decimal" {
+    assert format_percent(0.0) == "0.0%"
+    assert format_percent(42.34) == "42.3%"
+    assert format_percent(100.0) == "100.0%"
+}
+
+test "environment and status labels are explicit" {
+    assert host_environment_label(HostEnvironment.WindowsHost) == "Windows Host (Native Win32)"
+    assert host_environment_label(HostEnvironment.WslGuest) == "WSL Guest (Linux Kernel)"
+    assert monitor_status_label(MonitorStatus.Active) == "LIVE"
+    assert monitor_status_label(MonitorStatus.Initializing) == "INITIALIZING"
+    assert monitor_status_label(MonitorStatus.Degraded) == "DEGRADED"
+    assert monitor_status_label(MonitorStatus.Error) == "ERROR"
+}
+
+test "filetime and arch helpers decode win32 fields" {
+    let ft = FileTime { dw_low_date_time: 0x00000002, dw_high_date_time: 0x00000001 }
+    assert filetime_to_u64(ft) == 0x0000000100000002
+    assert win32_arch_name(9) == "x86_64"
+    assert win32_arch_name(12) == "ARM64"
+    assert win32_arch_name(0) == "x86"
+    assert win32_arch_name(99) == "Unknown"
+}

@@ -1,0 +1,295 @@
+namespace wilsoft_monitor
+
+// Win32 ABI constants (documented Microsoft Windows SDK headers).
+priv const HKEY_LOCAL_MACHINE: u64 = 0xFFFFFFFF80000002
+priv const RRF_RT_REG_SZ: u32 = 0x00000002
+priv const RRF_RT_REG_DWORD: u32 = 0x00000010
+priv const ERROR_SUCCESS: i32 = 0
+priv const PROCESSOR_ARCHITECTURE_AMD64: u16 = 9
+priv const PROCESSOR_ARCHITECTURE_ARM64: u16 = 12
+priv const PROCESSOR_ARCHITECTURE_INTEL: u16 = 0
+
+@repr(C)
+@derive(Copy)
+pub struct FileTime {
+    pub dw_low_date_time: u32
+    pub dw_high_date_time: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct MemoryStatusEx {
+    pub dw_length: u32
+    pub dw_memory_load: u32
+    pub ull_total_phys: u64
+    pub ull_avail_phys: u64
+    pub ull_total_page_file: u64
+    pub ull_avail_page_file: u64
+    pub ull_total_virtual: u64
+    pub ull_avail_virtual: u64
+    pub ull_avail_extended_virtual: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SystemInfo {
+    pub w_processor_architecture: u16
+    pub w_reserved: u16
+    pub dw_page_size: u32
+    pub lp_minimum_application_address: u64
+    pub lp_maximum_application_address: u64
+    pub dw_active_processor_mask: u64
+    pub dw_number_of_processors: u32
+    pub dw_processor_type: u32
+    pub dw_allocation_granularity: u32
+    pub w_processor_level: u16
+    pub w_processor_revision: u16
+}
+
+/// Native Win32 kernel32/advapi32 imports. No elevated privileges required.
+pub extern service Win32Api {
+    fn get_system_times(mut idle: FileTime, mut kernel: FileTime, mut user: FileTime) -> i32 = "GetSystemTimes"
+    fn global_memory_status_ex(mut status: MemoryStatusEx) -> i32 = "GlobalMemoryStatusEx"
+    fn get_tick_count_64() -> u64 = "GetTickCount64"
+    fn get_native_system_info(mut info: SystemInfo) = "GetNativeSystemInfo"
+    fn get_computer_name_a(@ptr mut buf: [u8], mut size: u32) -> i32 = "GetComputerNameA"
+    fn reg_get_value_a(
+        hkey: u64,
+        sub_key: std.ffi.CStr,
+        value_name: std.ffi.CStr,
+        flags: u32,
+        mut reg_type: u32,
+        @ptr mut data: [u8],
+        mut data_size: u32
+    ) -> i32 = "RegGetValueA"
+}
+
+pub fn filetime_to_u64(ft: FileTime) -> u64 {
+    (ft.dw_high_date_time.to_u64() << 32) | ft.dw_low_date_time.to_u64()
+}
+
+pub fn win32_arch_name(arch_code: u16) -> str {
+    if arch_code == PROCESSOR_ARCHITECTURE_AMD64 {
+        "x86_64"
+    } else if arch_code == PROCESSOR_ARCHITECTURE_ARM64 {
+        "ARM64"
+    } else if arch_code == PROCESSOR_ARCHITECTURE_INTEL {
+        "x86"
+    } else {
+        "Unknown"
+    }
+}
+
+priv fn zero_filetime() -> FileTime {
+    FileTime { dw_low_date_time: 0, dw_high_date_time: 0 }
+}
+
+priv fn zero_memory_status() -> MemoryStatusEx {
+    MemoryStatusEx {
+        dw_length: 64
+        dw_memory_load: 0
+        ull_total_phys: 0
+        ull_avail_phys: 0
+        ull_total_page_file: 0
+        ull_avail_page_file: 0
+        ull_total_virtual: 0
+        ull_avail_virtual: 0
+        ull_avail_extended_virtual: 0
+    }
+}
+
+priv fn zero_system_info() -> SystemInfo {
+    SystemInfo {
+        w_processor_architecture: 0
+        w_reserved: 0
+        dw_page_size: 0
+        lp_minimum_application_address: 0
+        lp_maximum_application_address: 0
+        dw_active_processor_mask: 0
+        dw_number_of_processors: 0
+        dw_processor_type: 0
+        dw_allocation_granularity: 0
+        w_processor_level: 0
+        w_processor_revision: 0
+    }
+}
+
+priv fn decode_zstr_bytes(buf: [u8], max_len: u64) -> str {
+    let limit = if max_len < buf.len() { max_len } else { buf.len() }
+    let end = loop (i: u64 = 0) {
+        if i >= limit {
+            break limit
+        }
+        if buf[i] == 0u8 {
+            break i
+        }
+        continue(i + 1)
+    }
+    if end == 0 {
+        return ""
+    }
+    let text = std.text.from_utf8_slice(buf[0..end]) catch {
+        std.Malformed { .. } => return ""
+    }
+    text.trim().clone()
+}
+
+priv fn read_reg_string(sub_key: std.ffi.CStr, value_name: std.ffi.CStr) -> Option<str> needs { Win32Api } {
+    let buf: Vec<u8> = Vec.filled(512, 0u8)
+    let reg_type: u32 = 0
+    let data_size: u32 = 512
+    let rc = Win32Api.reg_get_value_a(
+        HKEY_LOCAL_MACHINE,
+        sub_key,
+        value_name,
+        RRF_RT_REG_SZ,
+        mut reg_type,
+        mut buf.items.slice_mut(0, 512),
+        mut data_size
+    )
+    if rc != ERROR_SUCCESS {
+        return .None
+    }
+    let decoded = decode_zstr_bytes(buf.view_of(), data_size.to_u64())
+    if decoded.is_empty() {
+        .None
+    } else {
+        .Some(decoded)
+    }
+}
+
+priv fn read_reg_dword(sub_key: std.ffi.CStr, value_name: std.ffi.CStr) -> Option<u32> needs { Win32Api } {
+    let buf: Vec<u8> = Vec.filled(4, 0u8)
+    let reg_type: u32 = 0
+    let data_size: u32 = 4
+    let rc = Win32Api.reg_get_value_a(
+        HKEY_LOCAL_MACHINE,
+        sub_key,
+        value_name,
+        RRF_RT_REG_DWORD,
+        mut reg_type,
+        mut buf.items.slice_mut(0, 4),
+        mut data_size
+    )
+    if rc != ERROR_SUCCESS || data_size < 4 {
+        return .None
+    }
+    let v = buf[0].to_u32()
+        | (buf[1].to_u32() << 8)
+        | (buf[2].to_u32() << 16)
+        | (buf[3].to_u32() << 24)
+    .Some(v)
+}
+
+pub fn win32_read_hostname() -> str needs { Win32Api } {
+    let buf: Vec<u8> = Vec.filled(256, 0u8)
+    let size: u32 = 256
+    let ok = Win32Api.get_computer_name_a(mut buf.items.slice_mut(0, 256), mut size)
+    if ok == 0 {
+        return "Unavailable"
+    }
+    let name = decode_zstr_bytes(buf.view_of(), size.to_u64())
+    sanitize_label(name, "Unavailable")
+}
+
+pub fn win32_read_host_info() -> HostInfo needs { Win32Api } {
+    let sys_info = zero_system_info()
+    Win32Api.get_native_system_info(mut sys_info)
+
+    let logical: Metric<u32> = if sys_info.dw_number_of_processors > 0 {
+        .Available { value: sys_info.dw_number_of_processors }
+    } else {
+        .Unavailable { reason: .MissingData }
+    }
+
+    let nt_key = c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
+    let cpu_key = c"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
+
+    let raw_product = read_reg_string(nt_key, c"ProductName") ?? "Windows"
+    let display_ver = read_reg_string(nt_key, c"DisplayVersion") ?? "Unavailable"
+    let current_build = read_reg_string(nt_key, c"CurrentBuildNumber") ?? ""
+    let ubr_opt = read_reg_dword(nt_key, c"UBR")
+    let os_name = resolve_windows_os_name(raw_product, current_build)
+    let os_build = if current_build.is_empty() {
+        "Unavailable"
+    } else {
+        match ubr_opt {
+            Option.Some(ubr) => "${current_build}.$ubr"
+            Option.None => current_build
+        }
+    }
+    let cpu_model = read_reg_string(cpu_key, c"ProcessorNameString") ?? "Unavailable"
+
+    HostInfo {
+        environment: HostEnvironment.WindowsHost
+        os_name: os_name
+        os_version: display_ver
+        os_build: os_build
+        architecture: win32_arch_name(sys_info.w_processor_architecture)
+        hostname: win32_read_hostname()
+        cpu_model: cpu_model
+        logical_processors: logical
+    }
+}
+
+pub fn win32_read_raw_sample() -> RawSample needs { Win32Api } {
+    let start_ns = std.perf.now_ns()
+
+    let idle = zero_filetime()
+    let kernel = zero_filetime()
+    let user = zero_filetime()
+    let cpu_ok = Win32Api.get_system_times(mut idle, mut kernel, mut user)
+    let cpu_metric: Metric<CpuCounters> = if cpu_ok != 0 {
+        .Available {
+            value: CpuCounters {
+                idle_ticks: filetime_to_u64(idle)
+                kernel_ticks: filetime_to_u64(kernel)
+                user_ticks: filetime_to_u64(user)
+                includes_idle_in_kernel: true
+            }
+        }
+    } else {
+        .Unavailable { reason: .ApiError }
+    }
+
+    let mem_status = zero_memory_status()
+    let mem_ok = Win32Api.global_memory_status_ex(mut mem_status)
+    let mem_metric: Metric<RawMemory> = if mem_ok != 0 {
+        .Available {
+            value: RawMemory {
+                total_bytes: mem_status.ull_total_phys
+                available_bytes: mem_status.ull_avail_phys
+            }
+        }
+    } else {
+        .Unavailable { reason: .ApiError }
+    }
+
+    let tick_ms = Win32Api.get_tick_count_64()
+    let uptime_metric: Metric<u64> = if tick_ms > 0 {
+        .Available { value: tick_ms }
+    } else {
+        .Unavailable { reason: .MissingData }
+    }
+
+    let end_ns = std.perf.now_ns()
+    let latency_ns = if end_ns >= start_ns { end_ns - start_ns } else { 0 }
+
+    RawSample {
+        timestamp_ns: end_ns
+        cpu_counters: cpu_metric
+        memory: mem_metric
+        uptime_ms: uptime_metric
+        collection_latency_ns: latency_ns
+    }
+}
+
+/// Live Windows host collector layer backed by kernel32.dll and advapi32.dll.
+pub layer Win32Probe: SystemProbe needs { Win32Api } {
+    fn read_host_info() -> HostInfo {
+        win32_read_host_info()
+    }
+    fn read_raw_sample() -> RawSample {
+        win32_read_raw_sample()
+    }
+}

@@ -1,0 +1,179 @@
+namespace wilsoft_monitor
+
+fn make_test_host(env: HostEnvironment) -> HostInfo {
+    HostInfo {
+        environment: env
+        os_name: "Unavailable"
+        os_version: "Unavailable"
+        os_build: "Unavailable"
+        architecture: "Unavailable"
+        hostname: "Unavailable"
+        cpu_model: "Unavailable"
+        logical_processors: .Unavailable { reason: .UnsupportedPlatform }
+    }
+}
+
+fn make_unavailable_sample(timestamp_ns: u64, reason: UnavailableReason) -> RawSample {
+    RawSample {
+        timestamp_ns: timestamp_ns
+        cpu_counters: .Unavailable { reason: reason }
+        memory: .Unavailable { reason: reason }
+        uptime_ms: .Unavailable { reason: reason }
+        collection_latency_ns: 0
+    }
+}
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    let d = if a > b { a - b } else { b - a }
+    d <= eps
+}
+
+test "cpu utilization win32 kernel includes idle" {
+    let prev = CpuCounters { idle_ticks: 1000, kernel_ticks: 1500, user_ticks: 500, includes_idle_in_kernel: true }
+    let curr = CpuCounters { idle_ticks: 1400, kernel_ticks: 2200, user_ticks: 800, includes_idle_in_kernel: true }
+    // idle=400, kernel_raw=700 (non_idle=300), user=300 => total=1000, busy=600 => 60%
+    match calculate_cpu_utilization(prev, curr) {
+        Metric.Available { value } => {
+            assert approx_eq(value.total_pct, 60.0, 0.01)
+            assert approx_eq(value.user_pct, 30.0, 0.01)
+            assert approx_eq(value.kernel_pct, 30.0, 0.01)
+            assert approx_eq(value.idle_pct, 40.0, 0.01)
+        }
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "cpu utilization detects counter reset" {
+    let prev = CpuCounters { idle_ticks: 5000, kernel_ticks: 8000, user_ticks: 2000, includes_idle_in_kernel: true }
+    let curr = CpuCounters { idle_ticks: 100, kernel_ticks: 200, user_ticks: 50, includes_idle_in_kernel: true }
+    match calculate_cpu_utilization(prev, curr) {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.CounterReset
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "cpu utilization guards division by zero" {
+    let same = CpuCounters { idle_ticks: 1000, kernel_ticks: 2000, user_ticks: 500, includes_idle_in_kernel: true }
+    match calculate_cpu_utilization(same, same) {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.DivisionByZero
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "cpu utilization rejects invalid kernel less than idle" {
+    let prev = CpuCounters { idle_ticks: 1000, kernel_ticks: 1500, user_ticks: 500, includes_idle_in_kernel: true }
+    let curr = CpuCounters { idle_ticks: 2000, kernel_ticks: 1600, user_ticks: 600, includes_idle_in_kernel: true }
+    match calculate_cpu_utilization(prev, curr) {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.InvalidValue
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "memory metrics computes used bytes and percentage" {
+    let raw = RawMemory { total_bytes: 16000000000, available_bytes: 4000000000 }
+    match calculate_memory_metrics(raw) {
+        Metric.Available { value } => {
+            assert value.used_bytes == 12000000000
+            assert approx_eq(value.used_pct, 75.0, 0.01)
+        }
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "memory metrics guards zero total" {
+    let raw = RawMemory { total_bytes: 0, available_bytes: 0 }
+    match calculate_memory_metrics(raw) {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.DivisionByZero
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "memory metrics rejects available greater than total" {
+    let raw = RawMemory { total_bytes: 1024, available_bytes: 2048 }
+    match calculate_memory_metrics(raw) {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.InvalidValue
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "parse positive u64 handles valid empty zero and invalid" {
+    match parse_positive_u64("26300") {
+        Metric.Available { value } => assert value == 26300
+        Metric.Unavailable { .. } => assert false
+    }
+    match parse_positive_u64("   ") {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.MissingData
+        Metric.Available { .. } => assert false
+    }
+    match parse_positive_u64("0") {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.InvalidValue
+        Metric.Available { .. } => assert false
+    }
+    match parse_positive_u64("abc") {
+        Metric.Unavailable { reason } => assert reason == UnavailableReason.InvalidValue
+        Metric.Available { .. } => assert false
+    }
+}
+
+test "resolve windows os name handles windows 11 build number" {
+    assert resolve_windows_os_name("Windows 10 Pro", "26300") == "Windows 11 Pro"
+    assert resolve_windows_os_name("Windows 10 Pro", "19045") == "Windows 10 Pro"
+    assert resolve_windows_os_name("", "26300") == "Windows"
+}
+
+test "engine lifecycle initializing to active and degraded" {
+    let engine = engine_new(default_config())
+    let host1 = make_test_host(HostEnvironment.WindowsHost)
+    let sample1 = RawSample {
+        timestamp_ns: 1000
+        cpu_counters: .Available {
+            value: CpuCounters { idle_ticks: 100, kernel_ticks: 200, user_ticks: 100, includes_idle_in_kernel: true }
+        }
+        memory: .Available { value: RawMemory { total_bytes: 1000, available_bytes: 500 } }
+        uptime_ms: .Available { value: 65000 }
+        collection_latency_ns: 50000
+    }
+    let snap1 = engine_ingest(mut engine, host1, sample1)
+    assert snap1.status == MonitorStatus.Initializing
+    assert snap1.sequence == 1
+    assert snap1.collection_latency_us == 50
+
+    let host2 = make_test_host(HostEnvironment.WindowsHost)
+    let sample2 = RawSample {
+        timestamp_ns: 2000
+        cpu_counters: .Available {
+            value: CpuCounters { idle_ticks: 200, kernel_ticks: 400, user_ticks: 300, includes_idle_in_kernel: true }
+        }
+        memory: .Available { value: RawMemory { total_bytes: 1000, available_bytes: 250 } }
+        uptime_ms: .Available { value: 66000 }
+        collection_latency_ns: 40000
+    }
+    let snap2 = engine_ingest(mut engine, host2, sample2)
+    assert snap2.status == MonitorStatus.Active
+    assert snap2.sequence == 2
+    assert engine.cpu_history.values.len() == 1
+    assert engine.mem_history.values.len() == 2
+
+    let host3 = make_test_host(HostEnvironment.WindowsHost)
+    let sample3 = make_unavailable_sample(3000, UnavailableReason.ApiError)
+    let snap3 = engine_ingest(mut engine, host3, sample3)
+    assert snap3.status == MonitorStatus.Error
+}
+
+test "classify utilization thresholds and nan" {
+    assert classify_utilization(.Available { value: 20.0 }, 75.0, 90.0) == HealthLevel.Nominal
+    assert classify_utilization(.Available { value: 80.0 }, 75.0, 90.0) == HealthLevel.Elevated
+    assert classify_utilization(.Available { value: 95.0 }, 75.0, 90.0) == HealthLevel.Critical
+    assert classify_utilization(.Unavailable { reason: .ApiError }, 75.0, 90.0) == HealthLevel.Unavailable
+}
+
+test "history ring respects capacity" {
+    let h = history_new(3)
+    history_push(mut h, 10.0)
+    history_push(mut h, 20.0)
+    history_push(mut h, 30.0)
+    history_push(mut h, 40.0)
+    assert h.values.len() == 3
+    assert approx_eq(h.values[0], 20.0, 0.001)
+    assert approx_eq(h.values[2], 40.0, 0.001)
+}

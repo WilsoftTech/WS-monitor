@@ -1,0 +1,314 @@
+namespace wilsoft_monitor
+
+/// Computes CPU utilization between two consecutive cumulative counter samples.
+/// Handles counter resets, zero-delta intervals, and Win32's kernel-includes-idle convention.
+pub fn calculate_cpu_utilization(prev: CpuCounters, curr: CpuCounters) -> Metric<CpuUtilization> {
+    if curr.includes_idle_in_kernel != prev.includes_idle_in_kernel {
+        return .Unavailable { reason: .InvalidValue }
+    }
+    if curr.idle_ticks < prev.idle_ticks || curr.kernel_ticks < prev.kernel_ticks || curr.user_ticks < prev.user_ticks {
+        return .Unavailable { reason: .CounterReset }
+    }
+    let idle_delta = curr.idle_ticks - prev.idle_ticks
+    let kernel_raw_delta = curr.kernel_ticks - prev.kernel_ticks
+    let user_delta = curr.user_ticks - prev.user_ticks
+
+    let kernel_non_idle_delta = if curr.includes_idle_in_kernel {
+        if kernel_raw_delta < idle_delta {
+            return .Unavailable { reason: .InvalidValue }
+        }
+        kernel_raw_delta - idle_delta
+    } else {
+        kernel_raw_delta
+    }
+
+    let total_delta = if curr.includes_idle_in_kernel {
+        let max_safe = std.u64.MAX - user_delta
+        if kernel_raw_delta > max_safe {
+            return .Unavailable { reason: .InvalidValue }
+        }
+        kernel_raw_delta + user_delta
+    } else {
+        if idle_delta > std.u64.MAX - kernel_non_idle_delta {
+            return .Unavailable { reason: .InvalidValue }
+        }
+        let ik = idle_delta + kernel_non_idle_delta
+        if ik > std.u64.MAX - user_delta {
+            return .Unavailable { reason: .InvalidValue }
+        }
+        ik + user_delta
+    }
+
+    if total_delta == 0 {
+        return .Unavailable { reason: .DivisionByZero }
+    }
+
+    let busy_delta = kernel_non_idle_delta + user_delta
+    let total_f = total_delta.to_f64()
+    let total_pct = clamp_percent((busy_delta.to_f64() / total_f) * 100.0)
+    let user_pct = clamp_percent((user_delta.to_f64() / total_f) * 100.0)
+    let kernel_pct = clamp_percent((kernel_non_idle_delta.to_f64() / total_f) * 100.0)
+    let idle_pct = clamp_percent((idle_delta.to_f64() / total_f) * 100.0)
+    .Available {
+        value: CpuUtilization {
+            total_pct: total_pct
+            user_pct: user_pct
+            kernel_pct: kernel_pct
+            idle_pct: idle_pct
+        }
+    }
+}
+
+/// Computes used physical memory and percentage from raw byte counters.
+/// Explicitly guards against zero total memory and available > total anomalies.
+pub fn calculate_memory_metrics(raw: RawMemory) -> Metric<MemoryMetrics> {
+    if raw.total_bytes == 0 {
+        return .Unavailable { reason: .DivisionByZero }
+    }
+    if raw.available_bytes > raw.total_bytes {
+        return .Unavailable { reason: .InvalidValue }
+    }
+    let used_bytes = raw.total_bytes - raw.available_bytes
+    let used_pct = clamp_percent((used_bytes.to_f64() / raw.total_bytes.to_f64()) * 100.0)
+    .Available {
+        value: MemoryMetrics {
+            total_bytes: raw.total_bytes
+            available_bytes: raw.available_bytes
+            used_bytes: used_bytes
+            used_pct: used_pct
+        }
+    }
+}
+
+/// Classifies a metric percentage into Nominal, Elevated, or Critical.
+pub fn classify_utilization(pct: Metric<f64>, warn_pct: f64, crit_pct: f64) -> HealthLevel {
+    match pct {
+        Metric.Unavailable { .. } => .Unavailable
+        Metric.Available { value } => {
+            if value != value {
+                .Unavailable
+            } else if value >= crit_pct {
+                .Critical
+            } else if value >= warn_pct {
+                .Elevated
+            } else {
+                .Nominal
+            }
+        }
+    }
+}
+
+/// Converts millisecond uptime into whole seconds.
+pub fn uptime_seconds_from_ms(uptime_ms: Metric<u64>) -> Metric<u64> {
+    match uptime_ms {
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+        Metric.Available { value } => .Available { value: value / 1000 }
+    }
+}
+
+/// Safely trims and parses a positive decimal u64 from raw OS text (e.g. build number).
+pub fn parse_positive_u64(raw: str) -> Metric<u64> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .Unavailable { reason: .MissingData }
+    }
+    let value = std.num.parse_u64(trimmed) catch {
+        std.Malformed { .. } => return .Unavailable { reason: .InvalidValue }
+        std.Overflow {} => return .Unavailable { reason: .InvalidValue }
+    }
+    if value == 0 {
+        return .Unavailable { reason: .InvalidValue }
+    }
+    .Available { value: value }
+}
+
+/// Normalizes a raw OS metadata label, replacing empty strings with an explicit marker.
+pub fn sanitize_label(raw: str, fallback: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fallback.clone()
+    } else {
+        trimmed.clone()
+    }
+}
+
+/// Derives accurate Windows marketing name from raw registry ProductName and build number.
+/// Microsoft keeps ProductName as "Windows 10 ..." in the registry even on Windows 11 (build >= 22000).
+pub fn resolve_windows_os_name(registry_product_name: str, current_build: str) -> str {
+    let clean_name = sanitize_label(registry_product_name, "Windows")
+    match parse_positive_u64(current_build) {
+        Metric.Available { value } => {
+            if value >= 22000 && clean_name.starts_with("Windows 10") {
+                clean_name.replace("Windows 10", "Windows 11")
+            } else {
+                clean_name
+            }
+        }
+        Metric.Unavailable { .. } => clean_name
+    }
+}
+
+/// Fixed-size ring buffer storing recent percentage samples for lightweight sparklines.
+pub struct HistorySeries {
+    pub values: Vec<f64>
+    pub capacity: u64
+}
+
+pub fn history_new(capacity: u64) -> HistorySeries {
+    let cap = if capacity < 1 { 1 } else { capacity }
+    HistorySeries { values: Vec.with_capacity(cap), capacity: cap }
+}
+
+pub fn history_push(mut series: HistorySeries, value: f64) {
+    let clamped = clamp_percent(value)
+    if series.values.len() >= series.capacity {
+        let _ = series.values.remove(0) ?? 0.0
+    }
+    series.values.push(clamped)
+}
+
+/// Stateful monitoring engine that converts consecutive RawSamples into SystemSnapshots.
+pub struct MonitorEngine {
+    pub config: MonitorConfig
+    pub prev_cpu: Option<CpuCounters>
+    pub sequence: u64
+    pub sample_count: u64
+    pub cpu_history: HistorySeries
+    pub mem_history: HistorySeries
+}
+
+pub fn engine_new(cfg: MonitorConfig) -> MonitorEngine {
+    let norm = normalize_config(cfg)
+    MonitorEngine {
+        config: norm
+        prev_cpu: .None
+        sequence: 0
+        sample_count: 0
+        cpu_history: history_new(norm.history_capacity)
+        mem_history: history_new(norm.history_capacity)
+    }
+}
+
+/// Ingests one raw sample and returns an immutable, presentation-ready SystemSnapshot.
+pub fn engine_ingest(mut engine: MonitorEngine, host: HostInfo, sample: RawSample) -> SystemSnapshot {
+    engine.sequence += 1
+    engine.sample_count += 1
+
+    let cpu_util: Metric<CpuUtilization> = match sample.cpu_counters {
+        Metric.Unavailable { reason } => {
+            engine.prev_cpu = .None
+            .Unavailable { reason: reason }
+        }
+        Metric.Available { value } => {
+            let result = match engine.prev_cpu {
+                Option.None => .Unavailable { reason: .NotYetSampled }
+                Option.Some(prev) => calculate_cpu_utilization(prev, value)
+            }
+            engine.prev_cpu = .Some(value)
+            result
+        }
+    }
+
+    let mem_metrics: Metric<MemoryMetrics> = match sample.memory {
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+        Metric.Available { value } => calculate_memory_metrics(value)
+    }
+
+    let uptime_sec = uptime_seconds_from_ms(sample.uptime_ms)
+
+    let cpu_pct_metric: Metric<f64> = match cpu_util {
+        Metric.Available { value } => {
+            history_push(mut engine.cpu_history, value.total_pct)
+            .Available { value: value.total_pct }
+        }
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+    }
+
+    let mem_pct_metric: Metric<f64> = match mem_metrics {
+        Metric.Available { value } => {
+            history_push(mut engine.mem_history, value.used_pct)
+            .Available { value: value.used_pct }
+        }
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+    }
+
+    let cpu_health = classify_utilization(cpu_pct_metric, engine.config.cpu_warn_pct, engine.config.cpu_crit_pct)
+    let mem_health = classify_utilization(mem_pct_metric, engine.config.mem_warn_pct, engine.config.mem_crit_pct)
+
+    let cpu_ok = match cpu_util {
+        Metric.Available { .. } => true
+        Metric.Unavailable { .. } => false
+    }
+    let cpu_awaiting = match cpu_util {
+        Metric.Unavailable { reason } => reason == UnavailableReason.NotYetSampled
+        Metric.Available { .. } => false
+    }
+    let mem_ok = match mem_metrics {
+        Metric.Available { .. } => true
+        Metric.Unavailable { .. } => false
+    }
+    let uptime_ok = match uptime_sec {
+        Metric.Available { .. } => true
+        Metric.Unavailable { .. } => false
+    }
+
+    let status = if cpu_awaiting && mem_ok && uptime_ok {
+        MonitorStatus.Initializing
+    } else if cpu_ok && mem_ok && uptime_ok {
+        MonitorStatus.Active
+    } else if !cpu_ok && !mem_ok && !uptime_ok {
+        MonitorStatus.Error
+    } else {
+        MonitorStatus.Degraded
+    }
+
+    let warning = build_warning_message(cpu_util, mem_metrics, uptime_sec)
+
+    SystemSnapshot {
+        sequence: engine.sequence
+        timestamp_ns: sample.timestamp_ns
+        status: status
+        host: clone_host_info(host)
+        cpu_utilization: cpu_util
+        cpu_health: cpu_health
+        memory: mem_metrics
+        memory_health: mem_health
+        uptime_seconds: uptime_sec
+        collection_latency_us: sample.collection_latency_ns / 1000
+        sample_count: engine.sample_count
+        warning_message: warning
+    }
+}
+
+priv fn build_warning_message(cpu: Metric<CpuUtilization>, mem: Metric<MemoryMetrics>, uptime: Metric<u64>) -> str {
+    let parts: Vec<str> = []
+    match cpu {
+        Metric.Unavailable { reason } => {
+            if reason != UnavailableReason.NotYetSampled {
+                parts.push("CPU: ${unavailable_reason_label(reason)}")
+            }
+        }
+        Metric.Available { .. } => {}
+    }
+    match mem {
+        Metric.Unavailable { reason } => parts.push("Memory: ${unavailable_reason_label(reason)}")
+        Metric.Available { .. } => {}
+    }
+    match uptime {
+        Metric.Unavailable { reason } => parts.push("Uptime: ${unavailable_reason_label(reason)}")
+        Metric.Available { .. } => {}
+    }
+    std.text.join(parts, " | ")
+}
+
+priv fn clamp_percent(v: f64) -> f64 {
+    if v != v {
+        0.0
+    } else if v < 0.0 {
+        0.0
+    } else if v > 100.0 {
+        100.0
+    } else {
+        v
+    }
+}

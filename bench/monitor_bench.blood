@@ -1,0 +1,59 @@
+namespace wilsoft_monitor
+
+/// Measures raw OS metric collection latency and engine ingestion latency.
+pub fn run_latency_bench(cfg: MonitorConfig, iterations: u64) -> u8 needs { SystemProbe, std.sys.Stdio } fails { std.sys.IoError } {
+    let iters = if iterations < 10 { 10 } else { iterations }
+    let host = SystemProbe.read_host_info()
+    let engine = engine_new(cfg)
+
+    // Warmup
+    let warm = SystemProbe.read_raw_sample()
+    let _ = engine_ingest(mut engine, clone_host_info(host), warm)
+
+    let total_start = std.perf.now_ns()
+    let min_ns: u64 = std.u64.MAX
+    let max_ns: u64 = 0
+    let sum_collect_ns: u64 = 0
+
+    for _i in 0..iters {
+        let t0 = std.perf.now_ns()
+        let raw = SystemProbe.read_raw_sample()
+        let _ = engine_ingest(mut engine, clone_host_info(host), raw)
+        let t1 = std.perf.now_ns()
+        let dt = if t1 >= t0 { t1 - t0 } else { 0 }
+        if dt < min_ns { min_ns = dt }
+        if dt > max_ns { max_ns = dt }
+        sum_collect_ns += raw.collection_latency_ns
+    }
+
+    let total_ns = std.perf.now_ns() - total_start
+    let avg_total_us = (total_ns.to_f64() / iters.to_f64()) / 1000.0
+    let avg_collect_us = (sum_collect_ns.to_f64() / iters.to_f64()) / 1000.0
+    let min_us = min_ns.to_f64() / 1000.0
+    let max_us = max_ns.to_f64() / 1000.0
+
+    let rss_str = match std.perf.rss_bytes() {
+        Option.Some(bytes) => format_bytes_iec(bytes)
+        Option.None => "Unavailable"
+    }
+    let peak_rss_str = match std.perf.peak_rss_bytes() {
+        Option.Some(bytes) => format_bytes_iec(bytes)
+        Option.None => "Unavailable"
+    }
+
+    let lines: Vec<str> = [
+        "Wilsoft System Monitor — Latency Benchmark",
+        "Iterations: $iters",
+        "Avg end-to-end sample+ingest: ${std.text.fmt_f64_fixed(avg_total_us, 2)} us",
+        "Avg OS collector latency: ${std.text.fmt_f64_fixed(avg_collect_us, 2)} us",
+        "Min sample+ingest: ${std.text.fmt_f64_fixed(min_us, 2)} us",
+        "Max sample+ingest: ${std.text.fmt_f64_fixed(max_us, 2)} us",
+        "Process RSS: $rss_str",
+        "Peak RSS: $peak_rss_str",
+        ""
+    ]
+    let report = std.text.join(lines, "\n")
+
+    std.sys.Stdio.write_out(report)?
+    0u8
+}

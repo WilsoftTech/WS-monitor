@@ -1,0 +1,132 @@
+namespace wilsoft_monitor
+
+pub const DEFAULT_REFRESH_MS: u64 = 1000
+pub const MIN_REFRESH_MS: u64 = 250
+pub const MAX_REFRESH_MS: u64 = 60000
+pub const DEFAULT_HISTORY_CAPACITY: u64 = 60
+pub const MIN_HISTORY_CAPACITY: u64 = 10
+pub const MAX_HISTORY_CAPACITY: u64 = 3600
+pub const DEFAULT_WARN_PCT: f64 = 75.0
+pub const DEFAULT_CRIT_PCT: f64 = 90.0
+
+/// Runtime configuration for Wilsoft System Monitor.
+@derive(Copy)
+pub struct MonitorConfig {
+    pub refresh_interval_ms: u64
+    pub history_capacity: u64
+    pub cpu_warn_pct: f64
+    pub cpu_crit_pct: f64
+    pub mem_warn_pct: f64
+    pub mem_crit_pct: f64
+    pub window_width: f32
+    pub window_height: f32
+}
+
+pub fn default_config() -> MonitorConfig {
+    MonitorConfig {
+        refresh_interval_ms: DEFAULT_REFRESH_MS
+        history_capacity: DEFAULT_HISTORY_CAPACITY
+        cpu_warn_pct: DEFAULT_WARN_PCT
+        cpu_crit_pct: DEFAULT_CRIT_PCT
+        mem_warn_pct: DEFAULT_WARN_PCT
+        mem_crit_pct: DEFAULT_CRIT_PCT
+        window_width: 1120.0
+        window_height: 700.0
+    }
+}
+
+/// Clamps configuration values to safe operational limits.
+pub fn normalize_config(cfg: MonitorConfig) -> MonitorConfig {
+    let refresh = std.num.clamp(cfg.refresh_interval_ms, MIN_REFRESH_MS, MAX_REFRESH_MS)
+    let history = std.num.clamp(cfg.history_capacity, MIN_HISTORY_CAPACITY, MAX_HISTORY_CAPACITY)
+    let cpu_warn = clamp_pct(cfg.cpu_warn_pct, DEFAULT_WARN_PCT)
+    let cpu_crit = ensure_above(clamp_pct(cfg.cpu_crit_pct, DEFAULT_CRIT_PCT), cpu_warn)
+    let mem_warn = clamp_pct(cfg.mem_warn_pct, DEFAULT_WARN_PCT)
+    let mem_crit = ensure_above(clamp_pct(cfg.mem_crit_pct, DEFAULT_CRIT_PCT), mem_warn)
+    let w = if cfg.window_width < 760.0 { 760.0 } else { cfg.window_width }
+    let h = if cfg.window_height < 520.0 { 520.0 } else { cfg.window_height }
+    MonitorConfig {
+        refresh_interval_ms: refresh
+        history_capacity: history
+        cpu_warn_pct: cpu_warn
+        cpu_crit_pct: cpu_crit
+        mem_warn_pct: mem_warn
+        mem_crit_pct: mem_crit
+        window_width: w
+        window_height: h
+    }
+}
+
+/// Parses an environment variable as a bounded u64, returning fallback when missing or invalid.
+pub fn parse_env_u64(raw: Option<str>, fallback: u64, lo: u64, hi: u64) -> u64 {
+    let .Some(s) = raw else { return fallback }
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    let parsed = std.num.parse_u64(trimmed) catch {
+        std.Malformed { .. } => return fallback
+        std.Overflow {} => return fallback
+    }
+    std.num.clamp(parsed, lo, hi)
+}
+
+/// Parses a threshold percentage from an environment variable string.
+pub fn parse_env_pct(raw: Option<str>, fallback: f64) -> f64 {
+    let .Some(s) = raw else { return fallback }
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    let parsed = std.num.parse_f64(trimmed) catch {
+        std.Malformed { .. } => return fallback
+    }
+    clamp_pct(parsed, fallback)
+}
+
+/// Loads monitor configuration from process environment variables.
+pub fn load_config_from_env() -> MonitorConfig needs { std.sys.Env } {
+    let base = default_config()
+    let refresh = parse_env_u64(
+        std.sys.Env.var("WSM_REFRESH_MS"),
+        base.refresh_interval_ms,
+        MIN_REFRESH_MS,
+        MAX_REFRESH_MS
+    )
+    let history = parse_env_u64(
+        std.sys.Env.var("WSM_HISTORY_POINTS"),
+        base.history_capacity,
+        MIN_HISTORY_CAPACITY,
+        MAX_HISTORY_CAPACITY
+    )
+    let cpu_warn = parse_env_pct(std.sys.Env.var("WSM_CPU_WARN_PCT"), base.cpu_warn_pct)
+    let cpu_crit = parse_env_pct(std.sys.Env.var("WSM_CPU_CRIT_PCT"), base.cpu_crit_pct)
+    let mem_warn = parse_env_pct(std.sys.Env.var("WSM_MEM_WARN_PCT"), base.mem_warn_pct)
+    let mem_crit = parse_env_pct(std.sys.Env.var("WSM_MEM_CRIT_PCT"), base.mem_crit_pct)
+    normalize_config(MonitorConfig {
+        refresh_interval_ms: refresh
+        history_capacity: history
+        cpu_warn_pct: cpu_warn
+        cpu_crit_pct: cpu_crit
+        mem_warn_pct: mem_warn
+        mem_crit_pct: mem_crit
+        window_width: base.window_width
+        window_height: base.window_height
+    })
+}
+
+priv fn clamp_pct(v: f64, fallback: f64) -> f64 {
+    if v != v {
+        fallback
+    } else if v < 0.0 {
+        0.0
+    } else if v > 100.0 {
+        100.0
+    } else {
+        v
+    }
+}
+
+priv fn ensure_above(crit: f64, warn: f64) -> f64 {
+    if crit < warn { warn } else { crit }
+}

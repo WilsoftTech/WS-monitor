@@ -1,0 +1,165 @@
+namespace wilsoft_monitor
+
+// Official Wilsoft System Monitor Design System tokens.
+pub const COLOR_BG: u32 = 0x080D18
+pub const COLOR_SURFACE: u32 = 0x111827
+pub const COLOR_ELEVATED: u32 = 0x172033
+pub const COLOR_BORDER: u32 = 0x1E293B
+pub const COLOR_ACCENT: u32 = 0x2563EB
+pub const COLOR_ACCENT_SOFT: u32 = 0x60A5FA
+pub const COLOR_SUCCESS: u32 = 0x22C55E
+pub const COLOR_WARNING: u32 = 0xF59E0B
+pub const COLOR_CRITICAL: u32 = 0xEF4444
+pub const COLOR_TEXT_PRIMARY: u32 = 0xF8FAFC
+pub const COLOR_TEXT_SECONDARY: u32 = 0x94A3B8
+pub const COLOR_TRACK: u32 = 0x1E293B
+
+pub const RADIUS_CARD: f32 = 12.0
+pub const RADIUS_CONTROL: f32 = 8.0
+pub const RADIUS_PILL: f32 = 999.0
+
+pub const SIDEBAR_WIDTH: f32 = 228.0
+pub const CARD_PAD: f32 = 20.0
+pub const PAGE_PAD: f32 = 24.0
+pub const GRID_GAP: f32 = 16.0
+
+pub fn color_bg() -> ui.Color {
+    ui.Color.from_rgb(COLOR_BG, 1.0)
+}
+
+pub fn color_surface() -> ui.Color {
+    ui.Color.from_rgb(COLOR_SURFACE, 1.0)
+}
+
+pub fn color_elevated() -> ui.Color {
+    ui.Color.from_rgb(COLOR_ELEVATED, 1.0)
+}
+
+pub fn color_border() -> ui.Color {
+    ui.Color.from_rgb(COLOR_BORDER, 1.0)
+}
+
+pub fn color_accent() -> ui.Color {
+    ui.Color.from_rgb(COLOR_ACCENT, 1.0)
+}
+
+pub fn color_accent_soft() -> ui.Color {
+    ui.Color.from_rgb(COLOR_ACCENT_SOFT, 1.0)
+}
+
+pub fn color_success() -> ui.Color {
+    ui.Color.from_rgb(COLOR_SUCCESS, 1.0)
+}
+
+pub fn color_warning() -> ui.Color {
+    ui.Color.from_rgb(COLOR_WARNING, 1.0)
+}
+
+pub fn color_critical() -> ui.Color {
+    ui.Color.from_rgb(COLOR_CRITICAL, 1.0)
+}
+
+pub fn color_text_primary() -> ui.Color {
+    ui.Color.from_rgb(COLOR_TEXT_PRIMARY, 1.0)
+}
+
+pub fn color_text_secondary() -> ui.Color {
+    ui.Color.from_rgb(COLOR_TEXT_SECONDARY, 1.0)
+}
+
+pub fn color_track() -> ui.Color {
+    ui.Color.from_rgb(COLOR_TRACK, 1.0)
+}
+
+pub fn health_color(level: HealthLevel) -> ui.Color {
+    match level {
+        HealthLevel.Nominal => color_success()
+        HealthLevel.Elevated => color_warning()
+        HealthLevel.Critical => color_critical()
+        HealthLevel.Unavailable => color_text_secondary()
+    }
+}
+
+pub fn status_color(status: MonitorStatus) -> ui.Color {
+    match status {
+        MonitorStatus.Initializing => color_accent_soft()
+        MonitorStatus.Active => color_success()
+        MonitorStatus.Degraded => color_warning()
+        MonitorStatus.Error => color_critical()
+    }
+}
+
+pub fn font_ui(size_pt: f32, face: u8) -> ui.Font {
+    ui.Font {
+        scale: 1.0
+        face: face
+        size_pt: size_pt
+        explicit_face: true
+        tabular_digits: false
+    }
+}
+
+pub fn font_mono(size_pt: f32, tabular: bool) -> ui.Font {
+    let face = if tabular { ui.FACE_TABULAR_MONO } else { ui.FACE_MONO }
+    ui.Font {
+        scale: 1.0
+        face: face
+        size_pt: size_pt
+        explicit_face: true
+        tabular_digits: tabular
+    }
+}
+
+pub fn style_root() -> ui.Style {
+    ui.Style.plain().with_bg(color_bg())
+}
+
+pub fn style_sidebar() -> ui.Style {
+    ui.Style.plain()
+        .with_bg(color_surface())
+        .with_border(1.0, color_border())
+        .with_pad_xy(16.0, 20.0)
+}
+
+pub fn style_card() -> ui.Style {
+    ui.Style.plain()
+        .with_bg(color_surface())
+        .with_border(1.0, color_border())
+        .with_radius(RADIUS_CARD)
+        .with_pad_all(CARD_PAD)
+}
+
+pub fn style_elevated_card() -> ui.Style {
+    ui.Style.plain()
+        .with_bg(color_elevated())
+        .with_border(1.0, color_border())
+        .with_radius(RADIUS_CONTROL)
+        .with_pad_xy(12.0, 10.0)
+}
+
+pub fn style_nav_item(active: bool) -> ui.Style {
+    if active {
+        ui.Style.plain()
+            .with_bg(color_elevated())
+            .with_border(1.0, color_accent())
+            .with_radius(RADIUS_CONTROL)
+            .with_pad_xy(12.0, 10.0)
+    } else {
+        ui.Style.plain()
+            .with_hover_bg(color_elevated())
+            .with_radius(RADIUS_CONTROL)
+            .with_pad_xy(12.0, 10.0)
+    }
+}
+
+pub fn style_text(size_pt: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style.plain()
+        .with_color(color)
+        .with_font(font_ui(size_pt, face))
+}
+
+pub fn style_mono_text(size_pt: f32, color: ui.Color, tabular: bool) -> ui.Style {
+    ui.Style.plain()
+        .with_color(color)
+        .with_font(font_mono(size_pt, tabular))
+}

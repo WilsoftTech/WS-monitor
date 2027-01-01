@@ -1,0 +1,217 @@
+namespace wilsoft_monitor
+
+/// Explicit runtime environment classification so Windows host readings
+/// are never confused with WSL guest readings.
+@derive(Copy, Eq)
+pub enum HostEnvironment {
+    WindowsHost
+    WslGuest
+    LinuxHost
+    MacOsHost
+    Unknown
+}
+
+pub fn host_environment_label(env: HostEnvironment) -> str {
+    match env {
+        HostEnvironment.WindowsHost => "Windows Host (Native Win32)"
+        HostEnvironment.WslGuest => "WSL Guest (Linux Kernel)"
+        HostEnvironment.LinuxHost => "Linux Host"
+        HostEnvironment.MacOsHost => "macOS Host"
+        HostEnvironment.Unknown => "Unknown Environment"
+    }
+}
+
+/// Severity status derived from utilization thresholds.
+@derive(Copy, Eq)
+pub enum HealthLevel {
+    Nominal
+    Elevated
+    Critical
+    Unavailable
+}
+
+/// Reason a specific metric could not be collected or computed.
+@derive(Copy, Eq)
+pub enum UnavailableReason {
+    NotYetSampled
+    ApiError
+    UnsupportedPlatform
+    CounterReset
+    InvalidValue
+    MissingData
+    DivisionByZero
+}
+
+pub fn unavailable_reason_label(reason: UnavailableReason) -> str {
+    match reason {
+        UnavailableReason.NotYetSampled => "Awaiting second sample"
+        UnavailableReason.ApiError => "OS API error"
+        UnavailableReason.UnsupportedPlatform => "Unsupported platform"
+        UnavailableReason.CounterReset => "Counter reset detected"
+        UnavailableReason.InvalidValue => "Invalid reading"
+        UnavailableReason.MissingData => "Unavailable from OS"
+        UnavailableReason.DivisionByZero => "Zero interval delta"
+    }
+}
+
+/// Explicit representation for every metric value so missing data is never
+/// silently coerced to zero.
+@derive(Copy, Eq)
+pub enum Metric<T> {
+    Available { value: T }
+    Unavailable { reason: UnavailableReason }
+}
+
+/// Cumulative CPU time counters (in 100-nanosecond ticks on Windows).
+/// Per Win32 GetSystemTimes documentation, `kernel_ticks` includes `idle_ticks`.
+@derive(Copy, Eq)
+pub struct CpuCounters {
+    pub idle_ticks: u64
+    pub kernel_ticks: u64
+    pub user_ticks: u64
+    pub includes_idle_in_kernel: bool
+}
+
+/// Calculated CPU utilization breakdown.
+@derive(Copy)
+pub struct CpuUtilization {
+    pub total_pct: f64
+    pub user_pct: f64
+    pub kernel_pct: f64
+    pub idle_pct: f64
+}
+
+/// Raw physical memory counters in bytes.
+@derive(Copy, Eq)
+pub struct RawMemory {
+    pub total_bytes: u64
+    pub available_bytes: u64
+}
+
+/// Calculated physical memory summary.
+@derive(Copy)
+pub struct MemoryMetrics {
+    pub total_bytes: u64
+    pub available_bytes: u64
+    pub used_bytes: u64
+    pub used_pct: f64
+}
+
+/// Static host identity and hardware metadata.
+pub struct HostInfo {
+    pub environment: HostEnvironment
+    pub os_name: str
+    pub os_version: str
+    pub os_build: str
+    pub architecture: str
+    pub hostname: str
+    pub cpu_model: str
+    pub logical_processors: Metric<u32>
+}
+
+pub fn clone_host_info(info: HostInfo) -> HostInfo {
+    HostInfo {
+        environment: info.environment
+        os_name: info.os_name.clone()
+        os_version: info.os_version.clone()
+        os_build: info.os_build.clone()
+        architecture: info.architecture.clone()
+        hostname: info.hostname.clone()
+        cpu_model: info.cpu_model.clone()
+        logical_processors: info.logical_processors
+    }
+}
+
+/// Raw sample collected during a single refresh tick.
+pub struct RawSample {
+    pub timestamp_ns: u64
+    pub cpu_counters: Metric<CpuCounters>
+    pub memory: Metric<RawMemory>
+    pub uptime_ms: Metric<u64>
+    pub collection_latency_ns: u64
+}
+
+/// Current status of the monitoring engine.
+@derive(Copy, Eq)
+pub enum MonitorStatus {
+    Initializing
+    Active
+    Degraded
+    Error
+}
+
+pub fn monitor_status_label(status: MonitorStatus) -> str {
+    match status {
+        MonitorStatus.Initializing => "INITIALIZING"
+        MonitorStatus.Active => "LIVE"
+        MonitorStatus.Degraded => "DEGRADED"
+        MonitorStatus.Error => "ERROR"
+    }
+}
+
+/// Complete, UI-ready telemetry snapshot produced by the engine.
+pub struct SystemSnapshot {
+    pub sequence: u64
+    pub timestamp_ns: u64
+    pub status: MonitorStatus
+    pub host: HostInfo
+    pub cpu_utilization: Metric<CpuUtilization>
+    pub cpu_health: HealthLevel
+    pub memory: Metric<MemoryMetrics>
+    pub memory_health: HealthLevel
+    pub uptime_seconds: Metric<u64>
+    pub collection_latency_us: u64
+    pub sample_count: u64
+    pub warning_message: str
+}
+
+/// Formats a byte count using binary IEC units (GiB, MiB, KiB, B).
+pub fn format_bytes_iec(bytes: u64) -> str {
+    let kib: f64 = 1024.0
+    let mib: f64 = 1048576.0
+    let gib: f64 = 1073741824.0
+    let tib: f64 = 1099511627776.0
+    let b = bytes.to_f64()
+    if b >= tib {
+        "${std.text.fmt_f64_fixed(b / tib, 2)} TiB"
+    } else if b >= gib {
+        "${std.text.fmt_f64_fixed(b / gib, 2)} GiB"
+    } else if b >= mib {
+        "${std.text.fmt_f64_fixed(b / mib, 1)} MiB"
+    } else if b >= kib {
+        "${std.text.fmt_f64_fixed(b / kib, 1)} KiB"
+    } else {
+        "$bytes B"
+    }
+}
+
+/// Formats uptime in seconds as `Dd HH:MM:SS` or `HH:MM:SS`.
+pub fn format_uptime(total_seconds: u64) -> str {
+    let days = total_seconds / 86400
+    let rem_day = total_seconds % 86400
+    let hours = rem_day / 3600
+    let rem_hour = rem_day % 3600
+    let mins = rem_hour / 60
+    let secs = rem_hour % 60
+    let hh = pad2(hours)
+    let mm = pad2(mins)
+    let ss = pad2(secs)
+    if days > 0 {
+        "${days}d $hh:$mm:$ss"
+    } else {
+        "$hh:$mm:$ss"
+    }
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10 {
+        "0$n"
+    } else {
+        "$n"
+    }
+}
+
+/// Formats a percentage with one decimal place.
+pub fn format_percent(pct: f64) -> str {
+    "${std.text.fmt_f64_fixed(pct, 1)}%"
+}
