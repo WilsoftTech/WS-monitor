@@ -370,6 +370,8 @@ test "random replies never trap a parser" (seed: u64) {
         let _ = (try protocol_payload(v, 512)).is_ok()
         let _ = (try parse_nvme_health(v)).is_ok()
         let _ = (try parse_nvme_controller(v)).is_ok()
+        let _ = (try read_nvme_errors(v, 2)).is_ok()
+        if (try parse_nvme_errors(v, 2)) is .Ok(list) { let _ = group_nvme_errors(list).len() }
         let _ = (try parse_nvme_namespace(v)).is_ok()
         let _ = (try parse_ata_identify(v)).is_ok()
         let _ = (try read_smart_data(v)).is_ok()

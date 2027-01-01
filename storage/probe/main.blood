@@ -306,7 +306,13 @@ fn run_health() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.Dev
         say("  ${wilsoft_storage.disk_health_label(verdict.level)} (health log: ${wilsoft_storage.reply_status(r.log, wilsoft_storage.disk_bus(d))})")?
         for f in verdict.findings { say("  ${wilsoft_storage.disk_health_label(f.level)}: ${f.text}")? }
         if verdict.missing.len() > 0 { say("  Not reported: ${std.text.join(verdict.missing, ", ")}")? }
-        if r.log is .Value { value: h } { say("  ${celsius(h.temperature_c)}, limits ${celsius(r.warning_c)} and ${celsius(r.critical_c)}, endurance used ${h.percentage_used}%, spare ${h.spare_pct}% (limit ${h.spare_threshold_pct}%), media errors ${counter(h.media_errors)}")? }
+        if r.errors is .Value { value: list } {
+            say("  Error log: ${list.len()} entries")?
+            for g in wilsoft_storage.group_nvme_errors(list) {
+                say("    ${g.count} x ${wilsoft_storage.nvme_error_label(g.newest)} (type ${g.newest.kind}, code ${g.newest.code}), newest number ${g.newest.number}, queue ${g.newest.queue}")?
+            }
+        } else { say("  Error log: ${wilsoft_storage.reply_status(r.errors, wilsoft_storage.disk_bus(d))}")? }
+        if r.log is .Value { value: h } { say("  ${celsius(h.temperature_c)}, limits ${celsius(r.warning_c)} and ${celsius(r.critical_c)}, endurance used ${h.percentage_used}%, spare ${h.spare_pct}% (limit ${h.spare_threshold_pct}%), media errors ${counter(h.media_errors)}, error log entries ${counter(h.error_log_entries)}")? }
     }
     0u8
 }
@@ -331,6 +337,13 @@ fn check_health(mut t: Tally) needs { wilsoft_storage.StorageDevice, wilsoft_sto
             if r1.log is .Value { value: a } && r2.log is .Value { value: b } {
                 sane = b.spare_pct <= 100 && b.spare_threshold_pct <= 100 && not_below(b.data_units_written, a.data_units_written) && not_below(b.host_reads, a.host_reads) && not_below(b.power_on_hours, a.power_on_hours) && b.power_cycles == a.power_cycles
             }
+            // The first error log was read before the second health log, so its numbers cannot be higher.
+            let known = false
+            if r1.errors is .Value { value: list } && r2.log is .Value { value: b } {
+                known = true
+                for e in list { if !not_below(b.error_log_entries, wilsoft_storage.Counter128 { lo: e.number, hi: 0 }) { known = false } }
+            }
+            t.add("$name: error log is readable and within the lifetime count", known)?
             t.add("$name: counters do not go backwards between two readings", sane)?
         }
     }

@@ -102,6 +102,8 @@ pub struct NvmeController {
     pub firmware: str
     /// Zero on controllers that predate NVMe 1.2.
     pub version: u32
+    /// Entries the error log can hold, minus one.
+    pub error_entries_field: u8
     pub warning_c: Option<i32>
     pub critical_c: Option<i32>
     pub total_capacity: Counter128
@@ -116,6 +118,7 @@ pub fn parse_nvme_controller(b: [u8]) -> NvmeController fails { ParseError } {
         model: read_ascii(b, 24, 40)?
         firmware: read_ascii(b, 64, 8)?
         version: read_u32(b, 80)?
+        error_entries_field: b[262]
         warning_c: kelvin_to_celsius(read_u16(b, 266)?)
         critical_c: kelvin_to_celsius(read_u16(b, 268)?)
         total_capacity: read_u128(b, 280)?

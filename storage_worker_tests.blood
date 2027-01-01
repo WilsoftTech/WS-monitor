@@ -250,6 +250,13 @@ test "health text shows gaps and limits honestly" {
     assert health_summary(StorageState.new(), stick("p1", "SN-1", 1)) == "Health not checked"
 }
 
+test "error log rows name the newest entry and a sector only when known" {
+    let e = wilsoft_storage.NvmeError { number: 1234, queue: 1, kind: 2, code: 0x81, sector: .Some(56000u64) }
+    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 3 }) == "3 entries, newest is number 1 234, sector 56 000"
+    e.sector = .None
+    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 1 }) == "1 entry, newest is number 1 234"
+}
+
 test "firmware behind a usb enclosure is not presented as the drive's" {
     let s = StorageState.new()
     let d = stick("p1", "SN-1", 1)

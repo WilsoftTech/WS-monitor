@@ -1,0 +1,116 @@
+namespace wilsoft_storage
+
+// The NVMe error log (log page 01h): the drive's own record of the latest commands it ended with an
+// error. Shown for information and never judged. See docs/storage-health-methodology.md.
+
+const ERROR_ENTRY_BYTES: u64 = 64
+/// More than this is never asked for. The bridge applies the same limit.
+pub const ERROR_ENTRIES_MAX: u32 = 64
+
+/// Status code type 2: the drive could not read, write or verify data.
+const MEDIA_ERROR: u16 = 2
+
+@derive(Copy, Eq)
+pub struct NvmeError {
+    /// The drive's lifetime number for this error. It is never zero in a used entry.
+    pub number: u64
+    /// Zero is the queue for management commands, such as reading a log.
+    pub queue: u16
+    /// Status code type and status code.
+    pub kind: u16
+    pub code: u16
+    /// The first sector affected. Only media errors give one here, because others may leave it unset.
+    pub sector: Option<u64>
+}
+
+/// Errors with the same cause, newest cause first.
+@derive(Copy, Eq)
+pub struct NvmeErrorGroup {
+    pub newest: NvmeError
+    pub count: u64
+}
+
+/// `entries_field` is the number of entries minus one, as Identify Controller gives it.
+pub fn error_entries_to_ask(entries_field: u8) -> u32 { std.num.min(entries_field.to_u32() + 1, ERROR_ENTRIES_MAX) }
+
+/// Unused entries have the number zero and are left out.
+pub fn parse_nvme_errors(b: [u8], entries: u32) -> Vec<NvmeError> fails { ParseError } {
+    need_bytes(b, 0, entries.to_u64() * ERROR_ENTRY_BYTES)?
+    let out: Vec<NvmeError> = []
+    for i in 0..entries.to_u64() {
+        let at = i * ERROR_ENTRY_BYTES
+        let number = read_u64(b, at)?
+        if number == 0 { continue }
+        // Bit 0 is the phase tag, bits 1 to 8 the code and bits 9 to 11 its type.
+        let status = read_u16(b, at + 12)?
+        let kind = (status >> 9) & 7
+        let lba = read_u64(b, at + 16)?
+        out.push(NvmeError {
+            number: number
+            queue: read_u16(b, at + 8)?
+            kind: kind
+            code: (status >> 1) & 0xFF
+            sector: if kind == MEDIA_ERROR && lba != std.u64.MAX { .Some(lba) } else { .None }
+        })
+    }
+    out
+}
+
+pub fn read_nvme_errors(b: [u8], entries: u32) -> Vec<NvmeError> fails { ParseError } {
+    parse_nvme_errors(protocol_payload(b, entries.to_u64() * ERROR_ENTRY_BYTES)?.view_of(), entries)?
+}
+
+/// Does not rely on the order in which the drive lists its entries.
+pub fn group_nvme_errors(errors: Vec<NvmeError>) -> Vec<NvmeErrorGroup> {
+    let groups: Vec<NvmeErrorGroup> = []
+    for e in errors {
+        let known = false
+        for i in 0..groups.len() {
+            if groups[i].newest.kind != e.kind || groups[i].newest.code != e.code { continue }
+            known = true
+            groups[i].count += 1
+            if e.number > groups[i].newest.number { groups[i].newest = e }
+        }
+        if !known { groups.push(NvmeErrorGroup { newest: e, count: 1 }) }
+    }
+    let sorted: Vec<NvmeErrorGroup> = []
+    while groups.len() > 0 {
+        let top: u64 = 0
+        for i in 1..groups.len() { if groups[i].newest.number > groups[top].newest.number { top = i } }
+        sorted.push(groups[top])
+        let rest: Vec<NvmeErrorGroup> = []
+        for i in 0..groups.len() { if i != top { rest.push(groups[i]) } }
+        groups = rest
+    }
+    sorted
+}
+
+/// Words for the codes a user is likely to meet. Names follow nvme.h in the Windows SDK; any other
+/// code is shown as numbers and never guessed.
+pub fn nvme_error_label(e: NvmeError) -> str {
+    match (e.kind, e.code) {
+        (0, 0x00) => "No error code given"
+        (0, 0x01) => "Command not supported"
+        (0, 0x02) => "Command had an unsupported option"
+        (0, 0x04) => "Data transfer error"
+        (0, 0x05) => "Stopped by a power loss warning"
+        (0, 0x06) => "Internal drive error"
+        (0, 0x07) => "Cancelled on request"
+        (0, 0x0B) => "Invalid namespace or format"
+        (0, 0x0C) => "Commands sent in the wrong order"
+        (0, 0x15) => "Operation denied"
+        (0, 0x20) => "Write-protected"
+        (0, 0x80) => "Sector outside the drive's range"
+        (0, 0x81) => "Capacity exceeded"
+        (0, 0x82) => "Drive not ready"
+        (1, 0x09) => "Log page not supported"
+        (1, 0x0E) => "Setting cannot be changed"
+        (2, 0x80) => "Write fault"
+        (2, 0x81) => "Data could not be read"
+        (2, 0x82) | (2, 0x83) | (2, 0x84) => "Data protection check failed"
+        (2, 0x85) => "Comparison did not match"
+        (2, 0x86) => "Access denied"
+        (2, 0x87) => "Sector was never written"
+        _ => "${if e.kind == 7 { "Maker-specific error" } else { "Other error" }} (type ${e.kind}, code ${e.code})"
+    }
+}

@@ -62,12 +62,12 @@ test "query codes are unique" {
     let all: Vec<DeviceQuery> = [
         .Identity, .SeekPenalty, .Alignment, .Temperature, .NvmeHealth, .NvmeController, .NvmeNamespace { id: 1 }
         .Number, .Geometry, .Layout, .PredictFailure, .VolumeExtents, .UsbHubInfo, .UsbPortInfo { port: 1 }, .UsbPortLink { port: 1 }
-        .AtaSmartData, .AtaSmartThresholds
+        .AtaSmartData, .AtaSmartThresholds, .NvmeErrors { entries: 1 }
     ]
     let seen: Set<u32> = Set.new()
     for q in all {
         let (op, _arg) = q.code()
         assert seen.insert(op)
     }
-    assert seen.len() == 17
+    assert seen.len() == 18
 }

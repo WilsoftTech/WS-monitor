@@ -3,7 +3,7 @@ namespace wilsoft_storage
 // Invented readings only.
 
 fn report(b: std.bytes.Bytes) -> NvmeReport fails { ParseError } {
-    NvmeReport { path: [], log: .Value { value: parse_nvme_health(b.view_of())? }, warning_c: .Some(80), critical_c: .Some(85), read_at_ns: 0 }
+    NvmeReport { path: [], log: .Value { value: parse_nvme_health(b.view_of())? }, warning_c: .Some(80), critical_c: .Some(85), errors: .Value { value: [] }, read_at_ns: 0 }
 }
 
 /// 40 C, spare 100 with limit 10, 7 percent used and no errors.
@@ -123,7 +123,13 @@ layer HealthMachine(live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>): St
         if q is .NvmeController {
             let c = zeros(4096)
             c.put_u16_le(266, 356)
+            put_u8(mut c, 262, 1)
             return fixture_envelope(c.view_of()).into_vec()
+        }
+        if q is .NvmeErrors { entries } && entries == 2 {
+            let e = zeros(128)
+            put_error(mut e, 0, 6, status_word(2, 0x81), 99)
+            return fixture_envelope(e.view_of()).into_vec()
         }
         fail DeviceError { win32: 1 }
     }
@@ -156,6 +162,8 @@ test "health is read at discovery and again without touching other disks" {
     assert opens.load(std.sync.Ordering.Relaxed) == 2
     assert live.load(std.sync.Ordering.Relaxed) == 0
     assert inv.disks[0].nvme is .Some(r) && judge_nvme(r).level == DiskHealth.Healthy && r.warning_c == .Some(83i32) && r.critical_c is .None
+    // The error log is read with the size the drive gives, and does not change the verdict.
+    assert inv.disks[0].nvme is .Some(r) && r.errors is .Value { value: list } && list.len() == 1 && list[0].sector == .Some(99u64)
     assert inv.disks[1].nvme is .None
 }
 
@@ -167,7 +175,7 @@ test "a drive that disappears keeps its entry with a refused reading" {
     let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let opens: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let d = sample_disk("SN-1", "Z", 1)
-    d.nvme = .Some(NvmeReport { path: [90u16, 0u16], log: .Refused { win32: 1 }, warning_c: .None, critical_c: .None, read_at_ns: 0 })
+    d.nvme = .Some(NvmeReport { path: [90u16, 0u16], log: .Refused { win32: 1 }, warning_c: .None, critical_c: .None, errors: .Refused { win32: 1 }, read_at_ns: 0 })
     let inv = picture(move [d], move [])
     let any = refresh_only(mut inv, live, opens)
     assert any

@@ -47,7 +47,7 @@ Raw numbers are shown but never judged, because their meaning differs between ma
 
 | Reading | Reason |
 |---|---|
-| Error log entries | Often harmless, such as a command the drive does not support |
+| Error log entries, and the causes in the error log | Often harmless, such as a command the drive does not support. Data errors that matter are judged through the uncorrected error count |
 | Unexpected power losses | Describes how the computer was switched off, not the drive |
 | Hours, power cycles, data read and written | No limit exists to compare them with |
 | Time spent at or above the temperature limits | Past events. The current temperature is judged instead |
@@ -61,6 +61,15 @@ Raw numbers are shown but never judged, because their meaning differs between ma
 - **Hours** may leave out time in low-power states.
 - **Uncorrected errors** never return to zero, so that finding is permanent.
 
+## NVMe error log
+
+In `storage/nvme_errors.blood`. The drive keeps its latest errors, and the app reads as many entries as the drive says it holds, up to 64. They are grouped by cause, newest first.
+
+- Entries have a lifetime number but no date, so none is shown.
+- A sector is shown only for data errors. For others the field may be left unset.
+- Codes without a known meaning are shown as numbers.
+- Many drives clear the entries when they lose power but keep the lifetime count, so an empty log does not mean that there were no errors.
+
 ## When health is read
 
 With every device check (startup, device changes, Refresh), and every 60 seconds while the Storage page is open. The repeated reading opens NVMe disks only, so it cannot wake a sleeping mechanical disk. It may briefly wake a second NVMe disk from a low-power state.
@@ -69,6 +78,7 @@ With every device check (startup, device changes, Refresh), and every 60 seconds
 
 - Live checks on one NVMe SSD: the temperature agrees with a separate Windows query within 3 °C, and lifetime counters do not go backwards between two readings.
 - Windows also reports that SSD as healthy.
+- The error log of that SSD is empty, which agrees with its lifetime count of zero. Entries with content were tested with invented data only.
 - Warnings were tested with invented data only. No failing drive was available.
 - NVMe values were compared with smartctl 7.5 in back-to-back readings. All 12 matched: warning bits, temperature, spare and its limit, endurance, data read and written, power cycles, hours, unsafe shutdowns, media errors and error log entries.
 - SATA values from the desktop app were compared with smartctl 7.5 on a Verbatim Vi550 S3 in a USB enclosure. The overall result and the value, worst value and limit of all 16 attributes matched, apart from the temperature, which is a live reading (27 °C, then 29 °C). Twelve raw numbers were identical. The other four (12, 192, 194 and 234) changed as expected: the readings were minutes apart, and the disk was reconnected between them.

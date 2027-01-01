@@ -4,7 +4,7 @@
 
 ```text
 Windows storage drivers
-    │  17 fixed queries through handles with no read or write access,
+    │  18 fixed queries through handles with no read or write access,
     │  plus volume names, USB location and a device event counter
 storage/storage_native.c     opens, asks, returns raw bytes and the error code
     │
@@ -12,6 +12,7 @@ storage/device.blood         StorageDevice service, linear DeviceHandle
     │  raw bytes
 storage/descriptor.blood     identity, capacity, sectors, partitions, extents, temperature
 storage/nvme.blood           health log, Identify Controller, Identify Namespace
+storage/nvme_errors.blood    error log entries, grouped by cause
 storage/ata.blood            S.M.A.R.T. data and thresholds, IDENTIFY DEVICE
 storage/usb.blood            device descriptor, port, link speed
 storage/capability.blood     bus type, support status
@@ -56,7 +57,7 @@ storage/probe/               read-only command-line probe
 
 | Phase | Addition |
 |---|---|
-| S03 | Test directly connected SATA disks without elevation. NVMe health and the elevated helper are done |
+| S03 | Test directly connected SATA disks without elevation. NVMe health, the NVMe error log and the elevated helper are done |
 | S04 | Scanner in its own worker, with a separate read-only data handle |
 | S05 | Test-file engine, behind a separate write service |
 | S06 | Benchmark engine, sharing S05's file safety |

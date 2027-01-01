@@ -10,7 +10,7 @@ Only tested devices have results. "Not tested" makes no prediction.
 | Connection | NVMe, Microsoft driver stack, standard user |
 | Identity, capacity, sectors, partitions | Supported |
 | Temperature | Supported, with warning (83 °C) and critical (85 °C) limits |
-| NVMe health log and Identify | Supported |
+| NVMe health log, error log and Identify | Supported. The error log is empty |
 | Failure prediction | Unsupported (error 1) |
 | Surface scan, benchmark | Not tested |
 

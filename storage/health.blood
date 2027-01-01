@@ -44,6 +44,8 @@ pub struct NvmeReport {
     /// The drive's own temperature limits. `.None` when it publishes none.
     pub warning_c: Option<i32>
     pub critical_c: Option<i32>
+    /// Shown, but never part of the verdict.
+    pub errors: Reply<Vec<NvmeError>>
     pub read_at_ns: u64
 }
 
@@ -60,11 +62,15 @@ pub fn read_nvme_report(h: DeviceHandle, path: [u16]) -> NvmeReport needs { Stor
     let controller = ask_device(h, .NvmeController, { b => try read_nvme_controller(b) })
     let warning: Option<i32> = .None
     let critical: Option<i32> = .None
+    // Every drive has at least one entry, so one is asked for when the drive does not say.
+    let entries: u32 = 1
     if controller is .Value { value: c } {
         warning = c.warning_c
         critical = c.critical_c
+        entries = error_entries_to_ask(c.error_entries_field)
     }
-    NvmeReport { path: path.to_vec(), log: log, warning_c: warning, critical_c: critical, read_at_ns: std.perf.now_ns() }
+    let errors = ask_device(h, .NvmeErrors { entries: entries }, { b => try read_nvme_errors(b, entries) })
+    NvmeReport { path: path.to_vec(), log: log, warning_c: warning, critical_c: critical, errors: errors, read_at_ns: std.perf.now_ns() }
 }
 
 /// Reads the NVMe health logs again and leaves every other disk alone, so that a sleeping mechanical
@@ -81,7 +87,7 @@ pub fn refresh_nvme(mut inv: StorageInventory) -> bool needs { StorageDevice } {
 }
 
 priv fn reopen_nvme(path: [u16]) -> NvmeReport needs { StorageDevice } {
-    let h = open_device(path) catch { DeviceError { win32 } => return NvmeReport { path: path.to_vec(), log: .Refused { win32: win32 }, warning_c: .None, critical_c: .None, read_at_ns: std.perf.now_ns() } }
+    let h = open_device(path) catch { DeviceError { win32 } => return NvmeReport { path: path.to_vec(), log: .Refused { win32: win32 }, warning_c: .None, critical_c: .None, errors: .Refused { win32: win32 }, read_at_ns: std.perf.now_ns() } }
     defer close_device(move h)
     read_nvme_report(h, path)
 }

@@ -1,0 +1,67 @@
+namespace wilsoft_storage
+
+// Invented entries only.
+
+fn put_error(mut b: std.bytes.Bytes, slot: u64, number: u64, status: u16, lba: u64) {
+    let at = slot * 64
+    b.put_u64_le(at, number)
+    b.put_u16_le(at + 8, 3)
+    b.put_u16_le(at + 12, status)
+    b.put_u64_le(at + 16, lba)
+}
+
+/// Type and code with the phase tag and the "do not retry" bit set, which must both be ignored.
+fn status_word(kind: u16, code: u16) -> u16 { (kind << 9) | (code << 1) | 0x8001 }
+
+test "error entries are decoded and unused ones skipped" {
+    let b = zeros(64 * 4)
+    put_error(mut b, 0, 9, status_word(2, 0x81), 123456)
+    put_error(mut b, 1, 8, status_word(0, 0x02), 77)
+    put_error(mut b, 3, 7, status_word(2, 0x80), std.u64.MAX)
+    let list = parse_nvme_errors(b.view_of(), 4)?
+    assert list.len() == 3
+    assert list[0] == (NvmeError { number: 9, queue: 3, kind: 2, code: 0x81, sector: .Some(123456u64) })
+    assert list[1].sector is .None
+    assert list[1].kind == 0 && list[1].code == 2
+    assert list[2].number == 7 && list[2].sector is .None
+    assert nvme_error_label(list[0]) == "Data could not be read"
+    assert nvme_error_label(list[1]) == "Command had an unsupported option"
+}
+
+test "a short error log is refused whole" {
+    let b = zeros(64 * 2)
+    put_error(mut b, 0, 9, status_word(0, 2), 0)
+    assert parse_nvme_errors(b.view_of(), 2)?.len() == 1
+    assert (try parse_nvme_errors(b.view_of(), 3)).is_err()
+    assert (try parse_nvme_errors(b.view_of()[0..127], 2)).is_err()
+    let wrapped = fixture_envelope(b.view_of())
+    assert read_nvme_errors(wrapped.view_of(), 2)?.len() == 1
+    assert (try read_nvme_errors(wrapped.view_of(), 3)).is_err()
+}
+
+test "the number of error entries asked for is bounded" {
+    assert error_entries_to_ask(0) == 1
+    assert error_entries_to_ask(62) == 63
+    assert error_entries_to_ask(63) == 64
+    assert error_entries_to_ask(255) == 64
+}
+
+test "errors are grouped by cause with the newest first in any order" {
+    let b = zeros(64 * 4)
+    put_error(mut b, 0, 5, status_word(0, 2), 0)
+    put_error(mut b, 1, 12, status_word(2, 0x81), 40)
+    put_error(mut b, 2, 11, status_word(0, 2), 0)
+    put_error(mut b, 3, 10, status_word(2, 0x81), 30)
+    let groups = group_nvme_errors(parse_nvme_errors(b.view_of(), 4)?)
+    assert groups.len() == 2
+    assert groups[0].newest.number == 12 && groups[0].count == 2 && groups[0].newest.sector == .Some(40u64)
+    assert groups[1].newest.number == 11 && groups[1].count == 2
+    assert group_nvme_errors([]).len() == 0
+}
+
+test "unknown error codes are shown as numbers" {
+    let e = NvmeError { number: 1, queue: 0, kind: 7, code: 200, sector: .None }
+    assert nvme_error_label(e) == "Maker-specific error (type 7, code 200)"
+    e.kind = 1
+    assert nvme_error_label(e) == "Other error (type 1, code 200)"
+}

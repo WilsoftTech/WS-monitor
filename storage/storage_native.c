@@ -79,11 +79,16 @@ AT(NVME_HEALTH_INFO_LOG, ErrorInfoLogEntryCount, 176);
 AT(NVME_HEALTH_INFO_LOG, WarningCompositeTemperatureTime, 192);
 AT(NVME_HEALTH_INFO_LOG, CriticalCompositeTemperatureTime, 196);
 AT(NVME_HEALTH_INFO_LOG, TemperatureSensor1, 200);
+_Static_assert(sizeof(NVME_ERROR_INFO_LOG) == 64, "error log entry");
+AT(NVME_ERROR_INFO_LOG, SQID, 8);
+AT(NVME_ERROR_INFO_LOG, Status, 12);
+AT(NVME_ERROR_INFO_LOG, Lba, 16);
 _Static_assert(sizeof(NVME_IDENTIFY_CONTROLLER_DATA) == 4096, "identify controller");
 AT(NVME_IDENTIFY_CONTROLLER_DATA, SN, 4);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, MN, 24);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, FR, 64);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, VER, 80);
+AT(NVME_IDENTIFY_CONTROLLER_DATA, ELPE, 262);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, WCTEMP, 266);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, CCTEMP, 268);
 AT(NVME_IDENTIFY_CONTROLLER_DATA, TNVMCAP, 280);
@@ -105,7 +110,7 @@ AT(SENDCMDINPARAMS, irDriveRegs, 4);
 AT(SENDCMDOUTPARAMS, DriverStatus, 4);
 AT(SENDCMDOUTPARAMS, bBuffer, 16);
 
-enum { WST_PATH_UNITS = 512, WST_REPLY_MAX = 65536 };
+enum { WST_PATH_UNITS = 512, WST_REPLY_MAX = 65536, WST_ERROR_ENTRIES_MAX = 64 };
 
 // Operation numbers. Keep in step with `DeviceQuery.code` in device.blood.
 enum {
@@ -113,7 +118,7 @@ enum {
     OP_NVME_HEALTH = 5, OP_NVME_CONTROLLER = 6, OP_NVME_NAMESPACE = 7,
     OP_DEVICE_NUMBER = 8, OP_GEOMETRY = 9, OP_LAYOUT = 10, OP_PREDICT_FAILURE = 11,
     OP_VOLUME_EXTENTS = 12, OP_USB_HUB = 13, OP_USB_PORT = 14, OP_USB_PORT_V2 = 15,
-    OP_ATA_SMART_DATA = 16, OP_ATA_SMART_THRESHOLDS = 17,
+    OP_ATA_SMART_DATA = 16, OP_ATA_SMART_THRESHOLDS = 17, OP_NVME_ERRORS = 18,
 };
 
 // Lists device interface paths: kind 1 disks, 2 volumes, 3 USB hubs. `paths` holds fixed slots of
@@ -206,7 +211,8 @@ static int32_t ata_smart(HANDLE h, BYTE page, uint8_t *out, size_t cap, uint32_t
     return run(h, SMART_RCV_DRIVE_DATA_EX, &in, sizeof(in), out, cap, got, error);
 }
 
-// Sends one allowlisted read-only query. `arg` is the USB port or the NVMe namespace, otherwise ignored.
+// Sends one allowlisted read-only query. `arg` is the USB port, the NVMe namespace or the
+// number of NVMe error entries, otherwise ignored.
 int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size_t cap, uint32_t *got, uint32_t *error) {
     *got = 0;
     *error = 0;
@@ -241,6 +247,10 @@ int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size
     }
     case OP_ATA_SMART_DATA:       return ata_smart(h, READ_ATTRIBUTES, out, cap, got, error);
     case OP_ATA_SMART_THRESHOLDS: return ata_smart(h, READ_THRESHOLDS, out, cap, got, error);
+    case OP_NVME_ERRORS: {
+        if (arg == 0 || arg > WST_ERROR_ENTRIES_MAX) { *error = ERROR_INVALID_PARAMETER; return 0; }
+        return nvme(h, StorageAdapterProtocolSpecificProperty, NVMeDataTypeLogPage, NVME_LOG_PAGE_ERROR_INFO, 0, arg * (DWORD)sizeof(NVME_ERROR_INFO_LOG), out, cap, got, error);
+    }
     default:
         *error = ERROR_NOT_SUPPORTED;
         return 0;

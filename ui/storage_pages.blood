@@ -163,6 +163,33 @@ priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut
     note(p, mut v, "consent", "Windows will ask for administrator permission. The disk is only read, and may spin up.")
 }
 
+priv fn plain_number(n: u64) -> str { counter_label(wilsoft_storage.Counter128 { lo: n, hi: 0 }) }
+
+/// "3 entries, newest is number 1 234, sector 56".
+pub fn error_group_label(g: wilsoft_storage.NvmeErrorGroup) -> str {
+    let place = if g.newest.sector is .Some(at) { ", sector ${plain_number(at)}" } else { "" }
+    "${g.count} ${if g.count == 1 { "entry" } else { "entries" }}, newest is number ${plain_number(g.newest.number)}$place"
+}
+
+priv fn draw_error_log(p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
+    let .Some(r) = d.nvme else { return }
+    card(p, mut v, "errors", "DRIVE ERROR LOG") { mut v =>
+        match r.errors {
+            wilsoft_storage.Reply.Value { value: list } => {
+                if list.len() == 0 {
+                    note(p, mut v, "none", "The drive holds no error details at the moment. Many drives clear them when they lose power, but keep the lifetime count shown above.")
+                    return
+                }
+                let groups = wilsoft_storage.group_nvme_errors(list)
+                for i in 0..std.num.min(groups.len(), 8) { kv_row(p, mut v, "group_$i", wilsoft_storage.nvme_error_label(groups[i].newest), error_group_label(groups[i])) }
+                if groups.len() > 8 { note(p, mut v, "more", "${groups.len() - 8} older kinds of error are not shown.") }
+                note(p, mut v, "explain", "The latest errors the drive recorded, by cause. It gives them numbers but no dates, and they do not affect the verdict.")
+            }
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => note(p, mut v, "refused", "The error log could not be read: ${wilsoft_storage.reply_status(r.errors, wilsoft_storage.disk_bus(d))}. This says nothing about the disk's condition.")
+        }
+    }
+}
+
 priv fn draw_health(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
     card(p, mut v, "health", "HEALTH") { mut v =>
         let .Some(r) = d.nvme else {
@@ -304,6 +331,7 @@ priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_s
         }
     }
     draw_health(s, p, d, mut v)
+    draw_error_log(p, d, mut v)
     card(p, mut v, "connection", "CONNECTION") { mut v =>
         kv_row(p, mut v, "bus", "Connected by", wilsoft_storage.bus_label(bus))
         if d.usb is .Some(u) {

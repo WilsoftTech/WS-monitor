@@ -13,6 +13,7 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | Sector sizes | Access alignment property | Works |
 | Temperature and limits | Device temperature property | Works, about 6 ms |
 | NVMe health log | Adapter protocol-specific property, log page 02h | Works, about 5 ms |
+| NVMe error log | Adapter protocol-specific property, log page 01h, up to 64 entries | Works. The drive tested holds no errors |
 | NVMe Identify Controller and Namespace | Protocol-specific property | Works, under 1 ms |
 | Disk number | `IOCTL_STORAGE_GET_DEVICE_NUMBER` | Works |
 | Capacity | `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` | Works. Replaces the length query, which is denied |
@@ -31,7 +32,6 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | Call | Result | Phase |
 |---|---|---|
 | `IOCTL_STORAGE_GET_HOTPLUG_INFO`, write cache, trim, unique ID, adapter properties | Return data | Later |
-| NVMe error log (page 01h) | Returns data | S03 |
 | NVMe health log for namespace FFFFFFFFh through the device property | Refused (error 1117). Namespace 0 works | - |
 | Endurance property | Refused (error 1117) | - |
 | `IOCTL_DISK_IS_WRITABLE` | Works | Later |
