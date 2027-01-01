@@ -2,7 +2,7 @@
 
 How the Storage page decides what to say about a disk. The rules are in `storage/health.blood`, and each has a test in `storage/health_tests.blood`.
 
-**Coverage today: NVMe disks only.** ATA S.M.A.R.T. is not read yet; see `storage-elevated-helper-design.md`.
+**Coverage:** NVMe disks automatically. SATA disks, including those in USB enclosures, on request and with administrator permission; see `storage-elevated-helper-design.md`.
 
 ## Principles
 
@@ -12,7 +12,7 @@ How the Storage page decides what to say about a disk. The rules are in `storage
 4. Indicators that the drive does not report are listed next to the verdict.
 5. No failure dates.
 
-## Rules
+## NVMe rules
 
 | Reading | Verdict |
 |---|---|
@@ -29,7 +29,21 @@ How the Storage page decides what to say about a disk. The rules are in `storage
 
 The worst finding decides the verdict. A serious warning also advises a backup.
 
-## Shown, but not judged
+## ATA S.M.A.R.T. rules
+
+In `storage/smart.blood`, tested in `storage/smart_tests.blood`.
+
+| Reading | Verdict |
+|---|---|
+| The drive's own result says a limit was exceeded | Serious warning |
+| A failure attribute is at or below its limit | Serious warning |
+| A wear or age attribute is at or below its limit | Needs attention |
+| Any attribute was at or below its limit in the past | Needs attention |
+| None of the above, and the drive gave a result or at least one usable limit | Healthy |
+
+Raw numbers are shown but never judged, because their meaning differs between makers. This includes reallocated and pending sectors, so a drive can show some of these and still be "Healthy". Temperature is the lowest byte of attribute 194, a common convention.
+
+## Shown, but not judged (NVMe)
 
 | Reading | Reason |
 |---|---|

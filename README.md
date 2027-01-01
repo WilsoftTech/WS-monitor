@@ -6,7 +6,7 @@ A lightweight, native desktop system monitor developed by **Wilsoft Labs**, buil
 
 - **CPU:** total, per logical processor, user and kernel time, average effective clock
 - **Memory:** physical use, commit charge, page file, kernel pools
-- **Storage:** physical disks, NVMe health, partitions, USB link speed, drive capacity, throughput, and disks being connected or removed
+- **Storage:** physical disks, NVMe and SATA health, partitions, USB link speed, drive capacity, throughput, and disks being connected or removed
 - **Network:** adapter status, link speed, download and upload throughput
 - **Processes:** a read-only table with search, sorting and top users
 - **GPU:** adapter details and this app's own GPU memory (GPU load is not supported)

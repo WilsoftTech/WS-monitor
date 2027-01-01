@@ -70,8 +70,14 @@ priv fn disk_health_color(p: Palette, h: wilsoft_storage.DiskHealth) -> ui.Color
 }
 
 /// One line for a disk card, such as "Healthy, 41 °C".
-pub fn health_summary(d: wilsoft_storage.PhysicalDisk) -> str {
-    let .Some(r) = d.nvme else { return "Health not checked" }
+pub fn health_summary(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> str {
+    let .Some(r) = d.nvme else {
+        if s.smart_answer(d.id.path) is .Some(a) && a.result is .Answer { outcome } && outcome is .Read { report } {
+            let found = wilsoft_storage.disk_health_label(wilsoft_storage.judge_smart(report).level)
+            return if wilsoft_storage.smart_temperature(report) is .Some(t) { "$found, $t °C when last read" } else { found }
+        }
+        return "Health not checked"
+    }
     let label = wilsoft_storage.disk_health_label(wilsoft_storage.judge_nvme(r).level)
     if r.log is .Value { value: h } && h.temperature_c is .Some(t) { "$label, $t °C" } else { label }
 }
@@ -99,24 +105,78 @@ pub fn endurance_label(used: u8) -> str { if used == 255 { "255% or more" } else
 
 priv fn limit_label(t: Option<i32>) -> str { if t is .Some(c) { "$c °C" } else { "Not reported" } }
 
+priv fn draw_verdict(p: Palette, verdict: wilsoft_storage.HealthVerdict, mut v: ui.View<AppMsg>) {
+    status_chip(p, mut v, "verdict", wilsoft_storage.disk_health_label(verdict.level), disk_health_color(p, verdict.level))
+    if verdict.level == wilsoft_storage.DiskHealth.Unknown { return }
+    if verdict.level == wilsoft_storage.DiskHealth.Critical { note(p, mut v, "backup", "Back up the files on this disk now.") }
+    for i in 0..verdict.findings.len() { note(p, mut v, "finding_$i", verdict.findings[i].text) }
+    if verdict.level == wilsoft_storage.DiskHealth.Healthy { note(p, mut v, "fine", "None of the indicators this drive reports shows a warning. Drives can still fail without one.") }
+    if verdict.missing.len() > 0 { note(p, mut v, "missing", "Not reported by this drive: ${std.text.join(verdict.missing, ", ")}.") }
+}
+
+/// What went wrong with an elevated reading, or `.None` when there is a report to show.
+pub fn smart_problem(r: SmartResult) -> Option<str> {
+    match r {
+        SmartResult.Failed { why } => .Some(elevation_failure_label(why))
+        SmartResult.Answer { outcome } => match outcome {
+            wilsoft_storage.SmartOutcome.Read { .. } => .None
+            wilsoft_storage.SmartOutcome.NoData => .Some("The disk or its enclosure gave no health data. This says nothing about the disk's condition.")
+            wilsoft_storage.SmartOutcome.Refused { win32 } => .Some("Windows refused access to this disk (error $win32). This says nothing about the disk's condition.")
+            wilsoft_storage.SmartOutcome.OtherDisk => .Some("The disk changed while it was being read, so the answer was discarded. Try again.")
+            wilsoft_storage.SmartOutcome.BadReply => .Some("The helper's answer was damaged and was discarded.")
+        }
+    }
+}
+
+priv fn drive_status_label(d: wilsoft_storage.DriveStatus) -> str {
+    match d {
+        wilsoft_storage.DriveStatus.Passed => "No limit exceeded"
+        wilsoft_storage.DriveStatus.Exceeded => "Limit exceeded"
+        wilsoft_storage.DriveStatus.NotReported => "Not reported"
+    }
+}
+
+pub fn smart_row_label(a: wilsoft_storage.SmartAttribute, limits: Vec<wilsoft_storage.SmartThreshold>) -> str {
+    let limit = "none"
+    for t in limits { if t.id == a.id && t.threshold > 0 && t.threshold <= 253 { limit = "${t.threshold}" } }
+    "${a.current}, worst ${a.worst}, limit $limit, raw ${counter_label(wilsoft_storage.Counter128 { lo: a.raw, hi: 0 })}"
+}
+
+priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
+    let busy = s.storage.smart_busy is .Some(_)
+    let here = s.storage.smart_busy is .Some(path) && path == d.id.path
+    if s.storage.smart_answer(d.id.path) is .Some(a) {
+        if smart_problem(a.result) is .Some(text) { note(p, mut v, "problem", text) }
+        if a.result is .Answer { outcome } && outcome is .Read { report } {
+            draw_verdict(p, wilsoft_storage.judge_smart(report), mut v)
+            kv_row(p, mut v, "status", "The drive's own result", drive_status_label(report.status))
+            kv_row(p, mut v, "temp", "Temperature", limit_label(wilsoft_storage.smart_temperature(report)))
+            for x in report.attributes { kv_row(p, mut v, "attr_${x.id}", "${x.id}  ${x.name}", smart_row_label(x, report.limits)) }
+            note(p, mut v, "explain", "Values fall towards the limit as a part wears. Names and raw numbers are not standardised and differ between makers, so raw numbers do not affect the verdict.")
+        }
+        note(p, mut v, "age", "${if smart_problem(a.result) is .Some(_) { "Tried" } else { "Read" }} ${ago_label(s.now_ns, a.at_ns)}. Not repeated automatically.")
+    } else if !here {
+        note(p, mut v, "unchecked", "Not checked yet, which says nothing about this disk's condition.")
+    }
+    if here { note(p, mut v, "busy", "Waiting for permission and for the disk to answer.") }
+    action_button(p, mut v, "read", "Read S.M.A.R.T. data", "Needs administrator permission", !busy, .ReadSmart { path: d.id.path.clone() })
+    note(p, mut v, "consent", "Windows will ask for administrator permission. The disk is only read, and may spin up.")
+}
+
 priv fn draw_health(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
     card(p, mut v, "health", "HEALTH") { mut v =>
         let .Some(r) = d.nvme else {
-            note(p, mut v, "unchecked", "Health can only be read from NVMe disks so far. This disk has not been checked, which says nothing about its condition.")
+            if wilsoft_storage.smart_can_be_asked(d) { draw_smart(s, p, d, mut v) } else { note(p, mut v, "unchecked", "Health cannot be read from this kind of device, which says nothing about its condition.") }
             return
         }
         let verdict = wilsoft_storage.judge_nvme(r)
-        status_chip(p, mut v, "verdict", wilsoft_storage.disk_health_label(verdict.level), disk_health_color(p, verdict.level))
+        draw_verdict(p, verdict, mut v)
         match r.log {
             wilsoft_storage.Reply.Value { value: h } => {
                 if verdict.level == wilsoft_storage.DiskHealth.Unknown {
                     note(p, mut v, "blank", "The drive answered with an empty health page, so there is nothing to judge.")
                     return
                 }
-                if verdict.level == wilsoft_storage.DiskHealth.Critical { note(p, mut v, "backup", "Back up the files on this disk now.") }
-                for i in 0..verdict.findings.len() { note(p, mut v, "finding_$i", verdict.findings[i].text) }
-                if verdict.level == wilsoft_storage.DiskHealth.Healthy { note(p, mut v, "fine", "None of the indicators this drive reports shows a warning. Drives can still fail without one.") }
-                if verdict.missing.len() > 0 { note(p, mut v, "missing", "Not reported by this drive: ${std.text.join(verdict.missing, ", ")}.") }
                 kv_row(p, mut v, "temp", "Temperature", limit_label(h.temperature_c))
                 kv_row(p, mut v, "limits", "Warning and critical limits", "${limit_label(r.warning_c)}, ${limit_label(r.critical_c)}")
                 kv_row(p, mut v, "hot", "Time at or above those limits", "${h.warning_temp_minutes} min, ${h.critical_temp_minutes} min")
@@ -182,7 +242,7 @@ priv fn draw_disk_cards(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<A
                 let big = v.style(style_mono(24.0, p.text))
                 v.text("capacity", disk_capacity(d), big)
                 note(p, mut v, "link", connection_label(d))
-                note(p, mut v, "health", health_summary(d))
+                note(p, mut v, "health", health_summary(s.storage, d))
                 note(p, mut v, "mounts", "Drives: ${join_or(wilsoft_storage.disk_mounts(inv, d), "none")}")
                 note(p, mut v, "rates", disk_rates(s.telemetry, d.number))
                 action_button(p, mut v, "open", "Details", "Health, identity, connection and partitions", true, .OpenDisk { path: .Some(d.id.path.clone()) })

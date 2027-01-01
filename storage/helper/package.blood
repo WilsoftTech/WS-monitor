@@ -1,0 +1,22 @@
+// The elevated helper. It is its own program so that nothing else ever runs as administrator.
+// It depends on no other package: see docs/storage-elevated-helper-design.md.
+Package {
+    name: "wilsoft_storage_helper"
+    version: "0.1.0"
+    entry: "wilsoft_storage_helper.main"
+    caps: [.Env]
+    ffi: Ffi {
+        symbols: ["wsh_*"]
+        windows: Link {
+            c_sources: ["helper_native.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["kernel32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+    windows: Windows {
+        product: "Wilsoft System Monitor"
+        description: "Wilsoft Storage Helper (reads disk health)"
+        company: "Wilsoft Labs"
+    }
+}

@@ -1,8 +1,10 @@
 # ATA Health and the Elevated Helper: Design
 
-**Status: route B is in the bridge and the probe. The helper is a proposal with no code.** Written 2027-01-01 for Phase S03.
+**Status: built, for development use only until it is signed and installed under Program Files.** Written 2027-01-01 for Phase S03. Code: `storage/helper/`, `elevation_native.c`, `elevation.blood`, `storage/smart.blood`.
 
-## Recommendation
+## Original recommendation
+
+The test below led to building the helper for USB enclosures. Routes A and B remain open for directly connected disks.
 
 Do not build the helper yet. First test two queries on a real SATA disk. Both are open to standard users, and together they may return everything the health page needs. Build the helper below only if that test fails on disks that matter.
 
@@ -60,7 +62,7 @@ Without administrator rights, opening the disk for these commands failed (error 
 | Only A works | Use A. The drive's own pass or fail gives the verdict, and attributes are shown without limits. Decide whether thresholds justify the helper |
 | Neither works | Build the helper |
 
-## Step 2: the helper, if needed
+## Step 2: the helper
 
 ### Shape
 
@@ -81,23 +83,23 @@ desktop app (standard user)                 helper (administrator)
 
 Arguments: protocol version, disk number, and the pipe's random 128-bit identifier in hexadecimal. Anything else ends the helper before it opens a device.
 
-The reply has a fixed size: version, Windows error for each query, device descriptor, capacity, S.M.A.R.T. data and thresholds. The helper does not interpret drive data. All parsing stays in the unelevated app.
+The reply has a fixed size: version, Windows error for each query, device descriptor, capacity, the four command results. The helper does not interpret drive data. All parsing stays in the unelevated app.
 
 ### Security decisions
 
 | Risk | Decision |
 |---|---|
-| The required handle can also write to the disk | The helper's bridge contains only the fixed reads, has no write call, and closes the handle at once. This is enforced by review, **not by Windows**, unlike the zero-access path |
+| The required handle can also write to the disk | The helper's bridge contains only the fixed reads, uses the disk handle for nothing else, and closes it at once. It does call `WriteFile`, once, to send the reply. This is enforced by review, **not by Windows**, unlike the zero-access path |
 | Malware starts the helper itself | It gains one read of health data, after a consent prompt. No argument is a path, command or control code |
 | Arguments redirect the output | The helper builds the pipe name from a fixed local prefix and the identifier, so it cannot be pointed at a file or another computer |
-| Another program answers in the helper's place | The app accepts one local connection and checks that its process ID is the helper it started |
+| Another program answers in the helper's place | The app accepts one local connection, from an administrator process only, and checks that its process ID is the helper it started |
 | A hostile pipe owner borrows the helper's rights | The helper connects at identification level, which does not allow acting as it |
 | The disk number now means another disk | The reply includes the identity read through the same handle. The app discards it if the identity does not match |
 | Serial number exposed | It is never in the arguments, which other programs can read |
-| A failing disk never answers | The app stops waiting after 30 seconds and says so. A request stuck in a driver may keep the helper alive after that |
+| A failing disk never answers | The app stops waiting after 30 seconds and says so. The helper ends itself after 25 seconds. A request stuck in a driver may keep the helper alive after that |
 | The helper file is replaced before consent | Install under Program Files and sign it. **Both are release requirements** |
 
-The last row matters today: builds are unsigned and sit in a folder the user can write to. Any program running as the user could swap the helper, or place a library beside it, and the prompt would show an unknown publisher. Checking a hash in the app would not close that gap. Until Phase 04 supplies an installer and signing, the helper should be used for development only.
+The last row matters today: builds are unsigned and sit in a folder the user can write to. Any program running as the user could swap the helper, or place a library beside it (the helper loads `VCRUNTIME140.dll`, which Windows looks for there first), and the prompt would show an unknown publisher. Checking a hash in the app would not close that gap. Until Phase 04 supplies an installer and signing, the helper should be used for development only.
 
 ### What the user sees
 
@@ -115,8 +117,13 @@ The last row matters today: builds are unsigned and sit in a folder the user can
 - Arguments: every missing, extra, oversized and non-hexadecimal form is refused.
 - Replies: short, long, wrong version and random replies give no reading.
 - Identity mismatch, wrong process, declined consent and timeout each give their own message.
-- The helper's import table contains no write function.
-- Live: one SATA disk compared with smartctl, and one NVMe disk refused cleanly.
+
+### Results
+
+- The Blood tests cover arguments, replies, identity, rules and messages.
+- The launcher was run with AddressSanitizer against the real helper without elevation, a missing helper, a crash, a hang, a wrong process and a short reply. Each gave its own result, without memory errors or growing handle counts.
+- Live, with consent: the SATA SSD in the USB enclosure was read from the desktop app. The values match a separate decoding of an earlier reading.
+- Not done: comparison with smartctl, a declined prompt in the real app, a directly connected SATA disk, a second administrator's password, and a disk that reports a fault.
 
 ## Rejected alternatives
 
@@ -129,6 +136,6 @@ The last row matters today: builds are unsigned and sit in a folder the user can
 
 ## Decisions needed
 
-1. Approve building the helper for USB enclosures, with the four commands above as its complete list.
+1. Installer and signing (Phase 04). Required before the helper is given to anyone else.
 2. Provide a directly connected SATA disk to settle routes A and B.
 3. Permit installing smartctl for the comparison.

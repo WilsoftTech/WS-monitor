@@ -1,0 +1,99 @@
+namespace wilsoft_monitor
+
+/// Stands in for the elevated helper. Never asks Windows for anything.
+layer FixedReader(stage: u32): ElevatedReader {
+    fn read_health(disk: u32) -> Vec<u8> fails { ElevationError } {
+        let _ = disk
+        if stage != 0 { fail ElevationError { why: elevation_failure(stage, 9) } }
+        []
+    }
+}
+
+fn ata_disk(path: str, serial: str, bus: wilsoft_storage.BusKind, removable: bool) -> wilsoft_storage.PhysicalDisk {
+    let d = wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Disk", firmware: "1", serial: serial.clone(), bus: bus, removable: removable }
+    wilsoft_storage.PhysicalDisk {
+        id: wilsoft_storage.disk_identity(path, d, 1000)
+        number: .Some(3)
+        identity: .Value { value: d }
+        geometry: .Refused { win32: 21 }
+        sectors: .Refused { win32: 1 }
+        rotating: .Refused { win32: 1 }
+        layout: .Refused { win32: 21 }
+        usb: .None
+        nvme: .None
+    }
+}
+
+fn ask(stage: u32, r: SmartRequest) -> SmartAnswer { provide { FixedReader(stage) } { run_smart_request(r) } }
+
+test "each helper failure has its own message and none blames the disk" {
+    let seen: Set<str> = Set.new()
+    for stage in 1..=7u32 {
+        let text = elevation_failure_label(elevation_failure(stage, 9))
+        assert text.starts_with("Not read: ")
+        assert seen.insert(text)
+    }
+    assert elevation_failure(3, 1223) == ElevationFailure.Declined
+}
+
+test "only one elevated reading runs at a time and only for suitable disks" {
+    let s = StorageState.new()
+    assert s.begin_smart("a") is .None
+    s.ingest(found(move [ata_disk("a", "SN-1", .Usb, false), ata_disk("b", "SN-2", .Sata, false), ata_disk("stick", "SN-3", .Usb, true), ata_disk("fast", "SN-4", .Nvme, false)]))
+    assert s.begin_smart("stick") is .None
+    assert s.begin_smart("fast") is .None
+    assert s.begin_smart("gone") is .None
+    let .Some(r) = s.begin_smart("a") else { assert false; return }
+    assert r.disk == 3
+    assert s.begin_smart("b") is .None
+    s.finish_smart(ask(3, r))
+    assert s.smart_answer("a") is .Some(a) && smart_problem(a.result) == .Some("Not read: permission was declined.")
+    assert s.begin_smart("b") is .Some(_)
+}
+
+test "an empty helper reply is discarded as damaged" {
+    let a = ask(0, SmartRequest { path: "a", fingerprint: "f", disk: 1 })
+    assert a.result is .Answer { outcome } && outcome is .BadReply
+}
+
+test "a replaced disk never inherits a reading" {
+    let s = StorageState.new()
+    s.ingest(found(move [ata_disk("a", "SN-1", .Usb, false)]))
+    let .Some(r) = s.begin_smart("a") else { assert false; return }
+    let late = ask(5, r)
+    s.finish_smart(ask(5, r))
+    assert s.smart.len() == 1
+    s.ingest(found(move [ata_disk("a", "SN-1", .Usb, false)]))
+    assert s.smart.len() == 1
+    s.ingest(found(move [ata_disk("a", "SN-9", .Usb, false)]))
+    assert s.smart.len() == 0
+    s.finish_smart(move late)
+    assert s.smart.len() == 0
+}
+
+test "the device worker answers an elevated request" {
+    let ch: std.sync.Channel<StorageUpdate> = std.sync.Channel.new(STORAGE_QUEUE)
+    let lists: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    let asks: std.sync.Channel<SmartRequest> = std.sync.Channel.new(1)
+    let answers: std.sync.Channel<SmartAnswer> = std.sync.Channel.new(1)
+    assert asks.try_send(SmartRequest { path: "a", fingerprint: "f", disk: 1 }).is_ok()
+    let got = provide { std.tasks.PoolTasks } { serve_one(ch, lists, asks, answers) }
+    std.sync.Channel.release(move ch)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move answers)
+    assert got
+}
+
+fn serve_one(ch: std.sync.Channel<StorageUpdate>, lists: std.sync.Atomic<u32>, asks: std.sync.Channel<SmartRequest>, answers: std.sync.Channel<SmartAnswer>) -> bool needs { std.tasks.Tasks } {
+    let ctl = StorageControl.new()
+    let got = false
+    provide { RefusingNvme(lists), DeafWatch, FixedReader(3) } {
+        scope {
+            let worker = fork { run_storage_worker(ch, ctl, HEALTH_INTERVAL_NS, asks, answers) }
+            if answers.recv_timeout(5_000_000_000) is .Ok(a) { got = a.path == "a" && a.result is .Failed { why } && why == ElevationFailure.Declined }
+            ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+    }
+    got
+}

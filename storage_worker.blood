@@ -51,7 +51,7 @@ priv fn health_pass(watching: bool, inv: wilsoft_storage.StorageInventory) -> Op
 
 /// Looks once at startup, then only when devices change or someone asks. Apart from NVMe health while
 /// the storage page is open, it never polls the disks, so it does not wake a sleeping mechanical one.
-pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageControl, health_every_ns: u64) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.tasks.Tasks } {
+pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageControl, health_every_ns: u64, asks: std.sync.Channel<SmartRequest>, answers: std.sync.Channel<SmartAnswer>) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, ElevatedReader, std.tasks.Tasks } {
     let watching = (try wilsoft_storage.DeviceWatch.start()).is_ok()
     let bounce = wilsoft_storage.ChangeDebounce.new(wilsoft_storage.DeviceWatch.count())
     let wanted = true
@@ -76,6 +76,8 @@ pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageContr
             // A reading that does not fit in the queue is simply replaced by the next one.
             if last is .Some(inv) && health_pass(watching, inv) is .Some(update) { let _ = ch.try_send(move update).is_ok() }
         }
+        // Device checks wait while Windows asks for consent. No event is lost, because the watch keeps counting.
+        if asks.try_recv() is .Ok(request) { let _ = answers.try_send(run_smart_request(request)).is_ok() }
         std.tasks.sleep(std.time.millis(STORAGE_POLL_MS)) catch { std.tasks.Cancelled { .. } => break }
     }
     wilsoft_storage.DeviceWatch.stop()
@@ -92,11 +94,15 @@ pub struct StorageState {
     /// Device path of the disk whose details are open.
     pub selected: Option<str>
     pub show_serials: bool
+    /// The latest elevated reading of each connected disk.
+    pub smart: Vec<SmartAnswer>
+    /// Device path of the disk being read with elevation. Only one is read at a time.
+    pub smart_busy: Option<str>
     priv drives: str
 }
 
 pub fn StorageState.new() -> StorageState {
-    StorageState { inventory: .None, history: wilsoft_storage.DeviceHistory.new(), health: CollectorHealth.new(), watching: true, last_error: 0, selected: .None, show_serials: false, drives: "" }
+    StorageState { inventory: .None, history: wilsoft_storage.DeviceHistory.new(), health: CollectorHealth.new(), watching: true, last_error: 0, selected: .None, show_serials: false, smart: [], smart_busy: .None, drives: "" }
 }
 
 /// A failed pass keeps the previous picture, so a passing error does not look like every disk being removed.
@@ -109,10 +115,45 @@ pub fn StorageState.ingest(mut s: StorageState, move u: StorageUpdate) {
             s.last_error = 0
             if s.inventory is .Some(prev) { s.history.observe(prev, next) } else { s.history.baseline(next) }
             if s.selected is .Some(path) && find_disk(next, path) is .None { s.selected = .None }
+            let kept: Vec<SmartAnswer> = []
+            for a in s.smart { if smart_answer_is_current(a, next) { kept.push(a.clone()) } }
+            s.smart = kept
             s.inventory = .Some(next)
         }
         .Err(e) => s.last_error = e.win32
     }
+}
+
+/// A reading belongs to one disk in one place. Neither a replacement nor a renumbered disk inherits it.
+priv fn smart_answer_is_current(a: SmartAnswer, inv: wilsoft_storage.StorageInventory) -> bool {
+    for d in inv.disks { if d.id.path == a.path && d.id.fingerprint == a.fingerprint { return true } }
+    false
+}
+
+/// Prepares a request for a disk on the page, or `.None` when it cannot be asked or another is running.
+pub fn StorageState.begin_smart(mut s: StorageState, path: str) -> Option<SmartRequest> {
+    if s.smart_busy is .Some(_) { return .None }
+    let .Some(inv) = s.inventory else { return .None }
+    let .Some(i) = find_disk(inv, path) else { return .None }
+    if !wilsoft_storage.smart_can_be_asked(inv.disks[i]) { return .None }
+    let .Some(number) = inv.disks[i].number else { return .None }
+    let request = SmartRequest { path: path.clone(), fingerprint: inv.disks[i].id.fingerprint.clone(), disk: number }
+    s.smart_busy = .Some(path.clone())
+    .Some(request)
+}
+
+pub fn StorageState.finish_smart(mut s: StorageState, move a: SmartAnswer) {
+    s.smart_busy = .None
+    if s.inventory is .Some(inv) && !smart_answer_is_current(a, inv) { return }
+    let kept: Vec<SmartAnswer> = []
+    for old in s.smart { if old.path != a.path { kept.push(old.clone()) } }
+    kept.push(a)
+    s.smart = kept
+}
+
+pub fn StorageState.smart_answer(s: StorageState, path: str) -> Option<SmartAnswer> {
+    for a in s.smart { if a.path == path { return .Some(a.clone()) } }
+    .None
 }
 
 pub fn find_disk(inv: wilsoft_storage.StorageInventory, path: str) -> Option<u64> {

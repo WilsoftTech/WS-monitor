@@ -1,0 +1,138 @@
+namespace wilsoft_storage
+
+// Invented replies only.
+
+fn status_sense(mid: u8, high: u8) -> std.bytes.Bytes {
+    let s = zeros(32)
+    put_u8(mut s, 0, 0x72)
+    put_u8(mut s, 7, 14)
+    put_u8(mut s, 8, 0x09)
+    put_u8(mut s, 9, 0x0C)
+    put_u8(mut s, 17, mid)
+    put_u8(mut s, 19, high)
+    s
+}
+
+fn put_bytes(mut b: std.bytes.Bytes, at: u64, from: std.bytes.Bytes) { b.copy_from_slice(at, from.view_of(), 0, from.len()) }
+
+fn smart_page(id: u8, flags: u16, current: u8, worst: u8) -> std.bytes.Bytes {
+    let b = zeros(512)
+    put_attribute(mut b, 0, id, flags, current, worst, 0)
+    fix_checksum(mut b)
+    b
+}
+
+fn helper_reply() -> std.bytes.Bytes {
+    let b = zeros(HELPER_REPLY_BYTES)
+    b.put_u32_le(0, 0x31485357)
+    b.put_u32_le(4, 1)
+    b.put_u32_le(8, 3)
+    b.put_u32_le(40, 0)
+    b.put_u32_le(44, 2)
+    b.put_u32_le(48, 160)
+    b.put_u32_le(52, 32)
+    put_bytes(mut b, 64, fixture_descriptor(7, "SN-1"))
+    b.put_u32_le(1088 + 20, 512)
+    b.put_u64_le(1088 + 24, 1024000)
+    put_bytes(mut b, 1856, smart_page(5, 0x33, 100, 100))
+    let limits = zeros(512)
+    put_u8(mut limits, 2, 5)
+    put_u8(mut limits, 3, 50)
+    fix_checksum(mut limits)
+    put_bytes(mut b, 2368, limits)
+    put_bytes(mut b, 2880, status_sense(0x4F, 0xC2))
+    b
+}
+
+fn expected() -> str fails { ParseError } {
+    disk_identity("", parse_device_descriptor(fixture_descriptor(7, "SN-1").view_of())?, 1024000).fingerprint
+}
+
+fn level_of(o: SmartOutcome) -> Option<DiskHealth> {
+    if o is .Read { report } { .Some(judge_smart(report).level) } else { .None }
+}
+
+test "a complete helper reply gives a healthy verdict" {
+    let o = read_helper_reply(helper_reply().view_of(), 3, expected()?)
+    assert level_of(o) == .Some(DiskHealth.Healthy)
+    assert o is .Read { report } && report.attributes.len() == 1 && report.limits.len() == 1 && judge_smart(report).missing.len() == 0
+}
+
+test "a reply about another disk is never used" {
+    assert read_helper_reply(helper_reply().view_of(), 3, "someone else") is .OtherDisk
+    assert read_helper_reply(helper_reply().view_of(), 3, "") is .OtherDisk
+    assert read_helper_reply(helper_reply().view_of(), 4, expected()?) is .BadReply
+}
+
+test "short long and mislabelled helper replies are refused" {
+    let want = expected()?
+    let b = helper_reply()
+    for n in [0u64, 15u64, 64u64, 2911u64] { assert read_helper_reply(b.view_of()[0..n], 3, want) is .BadReply }
+    let long = helper_reply()
+    long.push_byte(0)
+    assert read_helper_reply(long.view_of(), 3, want) is .BadReply
+    for at in [0u64, 4u64] {
+        let c = helper_reply()
+        c.put_u32_le(at, 2)
+        assert read_helper_reply(c.view_of(), 3, want) is .BadReply
+    }
+    for at in [48u64, 52u64] {
+        let c = helper_reply()
+        c.put_u32_le(at, std.u32.MAX)
+        assert read_helper_reply(c.view_of(), 3, want) is .BadReply
+    }
+    b.put_u32_le(12, 5)
+    assert read_helper_reply(b.view_of(), 3, want) is .Refused { win32: 5 }
+}
+
+test "an enclosure that answers with zeros gives no data" {
+    let b = helper_reply()
+    for at in [1856u64, 2368u64] { put_bytes(mut b, at, zeros(512)) }
+    put_bytes(mut b, 2880, zeros(32))
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .NoData
+}
+
+test "a failed command hides its page and a bad page is dropped alone" {
+    let b = helper_reply()
+    b.put_u32_le(24, 1)
+    b.put_u32_le(40, 1)
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .NoData
+    let c = helper_reply()
+    put_u8(mut c, 1900, 77)
+    assert read_helper_reply(c.view_of(), 3, expected()?) is .Read { report } && report.attributes.len() == 0 && report.status == DriveStatus.Passed && judge_smart(report).missing == ["attribute limits"]
+}
+
+test "the drive status needs an exact pattern" {
+    assert parse_smart_status(status_sense(0x4F, 0xC2).view_of()) == DriveStatus.Passed
+    assert parse_smart_status(status_sense(0xF4, 0x2C).view_of()) == DriveStatus.Exceeded
+    assert parse_smart_status(status_sense(0x4F, 0x2C).view_of()) == DriveStatus.NotReported
+    assert parse_smart_status(zeros(32).view_of()) == DriveStatus.NotReported
+    assert parse_smart_status(status_sense(0x4F, 0xC2).view_of()[0..21]) == DriveStatus.NotReported
+}
+
+fn smart_level(status: DriveStatus, flags: u16, current: u8, worst: u8, limit: u8) -> DiskHealth fails { ParseError } {
+    let a = parse_smart_data(smart_page(5, flags, current, worst).view_of())?
+    judge_smart(SmartReport { status: status, attributes: a, limits: [SmartThreshold { id: 5, threshold: limit }] }).level
+}
+
+test "ata rules follow the drive's own limits" {
+    assert smart_level(.Passed, 1, 51, 51, 50)? == DiskHealth.Healthy
+    assert smart_level(.Passed, 1, 50, 50, 50)? == DiskHealth.Critical
+    assert smart_level(.Passed, 0, 50, 50, 50)? == DiskHealth.Caution
+    assert smart_level(.Passed, 1, 90, 50, 50)? == DiskHealth.Caution
+    assert smart_level(.Exceeded, 1, 90, 90, 50)? == DiskHealth.Critical
+    assert smart_level(.NotReported, 1, 90, 90, 50)? == DiskHealth.Healthy
+    assert smart_level(.NotReported, 1, 90, 90, 0)? == DiskHealth.Unknown
+}
+
+test "temperature uses the low byte and drops impossible values" {
+    let b = zeros(512)
+    put_attribute(mut b, 0, 194, 0x22, 26, 26, 0x000C001A)
+    fix_checksum(mut b)
+    let r = SmartReport { status: .Passed, attributes: parse_smart_data(b.view_of())?, limits: [] }
+    assert smart_temperature(r) == .Some(26i32)
+    put_attribute(mut b, 0, 194, 0x22, 26, 26, 0xFF)
+    fix_checksum(mut b)
+    r.attributes = parse_smart_data(b.view_of())?
+    assert smart_temperature(r) is .None
+}

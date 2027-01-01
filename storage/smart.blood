@@ -1,0 +1,116 @@
+namespace wilsoft_storage
+
+// The elevated helper's reply, and the verdict on an ATA disk. The helper runs with full rights, but its
+// reply carries bytes written by a device, so it is checked like any other device reply.
+
+/// Keep in step with `WshReply` in helper/helper_native.c.
+pub const HELPER_REPLY_BYTES: u64 = 2912
+
+/// The drive's own overall result.
+@derive(Copy, Eq)
+pub enum DriveStatus {
+    Passed
+    /// The drive says that one of its limits has been exceeded.
+    Exceeded
+    NotReported
+}
+
+pub struct SmartReport {
+    pub status: DriveStatus
+    pub attributes: Vec<SmartAttribute>
+    pub limits: Vec<SmartThreshold>
+}
+
+pub enum SmartOutcome {
+    Read { report: SmartReport }
+    /// The disk was reached but gave no usable health page.
+    NoData
+    /// The helper could not use the disk.
+    Refused { win32: u32 }
+    /// The disk with this number is no longer the one that was asked about.
+    OtherDisk
+    BadReply
+}
+
+/// Health can be requested from disks that may hold an ATA drive. USB sticks and card readers are left out.
+pub fn smart_can_be_asked(d: PhysicalDisk) -> bool {
+    if d.number is .None || d.id.fingerprint.is_empty() { return false }
+    let .Value { value: id } = d.identity else { return false }
+    !id.removable && (id.bus is .Usb || id.bus is .Sata || id.bus is .Ata)
+}
+
+/// SMART RETURN STATUS answers in two registers. Only the exact patterns count.
+pub fn parse_smart_status(sense: [u8]) -> DriveStatus {
+    // Descriptor format, with the ATA status descriptor first, as SCSI/ATA Translation defines it.
+    if sense.len() < 22 || sense[0] & 0x7F != 0x72 || sense[7] < 14 || sense[8] != 0x09 || sense[9] != 0x0C { return .NotReported }
+    let mid = sense[17]
+    let high = sense[19]
+    if mid == 0x4F && high == 0xC2 { .Passed } else if mid == 0xF4 && high == 0x2C { .Exceeded } else { .NotReported }
+}
+
+priv fn command_ok(b: [u8], index: u64) -> bool fails { ParseError } {
+    read_u32(b, 16 + index * 8)? == 0 && read_u32(b, 20 + index * 8)? == 0
+}
+
+priv fn reply_fingerprint(b: [u8]) -> str fails { ParseError } {
+    let have = read_u32(b, 48)?.to_u64()
+    let geometry = read_u32(b, 52)?.to_u64()
+    if have > 1024 { fail .BadLength { at: 48 } }
+    if geometry > 256 { fail .BadLength { at: 52 } }
+    let d = parse_device_descriptor(b[64..64 + have])?
+    let g = parse_geometry(b[1088..1088 + geometry])?
+    disk_identity("", d, g.capacity_bytes).fingerprint
+}
+
+/// Checks that the reply is about the expected disk before anything in it is believed.
+pub fn read_helper_reply(b: [u8], disk: u32, fingerprint: str) -> SmartOutcome {
+    let outcome = try helper_outcome(b, disk, fingerprint)
+    if outcome is .Ok(o) { o } else { .BadReply }
+}
+
+priv fn helper_outcome(b: [u8], disk: u32, fingerprint: str) -> SmartOutcome fails { ParseError } {
+    if b.len() != HELPER_REPLY_BYTES || read_u32(b, 0)? != 0x31485357 || read_u32(b, 4)? != 1 || read_u32(b, 8)? != disk { return .BadReply }
+    let error = read_u32(b, 12)?
+    if error != 0 { return .Refused { win32: error } }
+    if fingerprint.is_empty() || reply_fingerprint(b)? != fingerprint { return .OtherDisk }
+    let attributes: Vec<SmartAttribute> = []
+    let limits: Vec<SmartThreshold> = []
+    // A page with a bad checksum is dropped alone: the others were separate commands.
+    if command_ok(b, 1)? { attributes = parse_smart_data(b[1856..2368]) catch { ParseError.BadChecksum | ParseError.BadSignature | ParseError.Truncated { .. } | ParseError.BadLength { .. } => [] } }
+    if command_ok(b, 2)? { limits = parse_smart_thresholds(b[2368..2880]) catch { ParseError.BadChecksum | ParseError.BadSignature | ParseError.Truncated { .. } | ParseError.BadLength { .. } => [] } }
+    let status: DriveStatus = if read_u32(b, 40)? == 0 { parse_smart_status(b[2880..2912]) } else { .NotReported }
+    // An enclosure that ignores the commands returns zeros, which pass the checksum but hold nothing.
+    if attributes.len() == 0 && status == DriveStatus.NotReported { return .NoData }
+    .Read { report: SmartReport { status: status, attributes: attributes, limits: limits } }
+}
+
+pub fn judge_smart(r: SmartReport) -> HealthVerdict {
+    let v = HealthVerdict { level: .Unknown, findings: [], missing: [] }
+    let compared: u64 = 0
+    if r.status == DriveStatus.Exceeded { v.add(.Critical, "The drive reports that one of its health limits has been exceeded. It may fail soon.") }
+    for a in r.attributes {
+        let state = threshold_state(a, r.limits.view_of())
+        if state != ThresholdState.NoThreshold { compared += 1 }
+        if state == ThresholdState.FailingNow && a.prefailure { v.add(.Critical, "${a.name} (${a.id}) is at or below the drive's limit, which the drive treats as a sign of failure.") }
+    }
+    for a in r.attributes {
+        let state = threshold_state(a, r.limits.view_of())
+        if state == ThresholdState.FailingNow && !a.prefailure { v.add(.Caution, "${a.name} (${a.id}) is at or below the drive's limit, which the drive treats as wear or age.") }
+        if state == ThresholdState.FailedBefore { v.add(.Caution, "${a.name} (${a.id}) has been at or below the drive's limit in the past.") }
+    }
+    if v.findings.len() == 0 && (r.status == DriveStatus.Passed || compared > 0) { v.level = .Healthy }
+    if r.status == DriveStatus.NotReported { v.missing.push("the drive's own overall result") }
+    if compared == 0 { v.missing.push("attribute limits") }
+    v
+}
+
+/// The lowest byte of attribute 194 by wide convention. Implausible values are dropped.
+pub fn smart_temperature(r: SmartReport) -> Option<i32> {
+    for a in r.attributes {
+        if a.id == 194 {
+            let c = (a.raw & 255).to_i32()
+            if c > 0 && c < 120 { return .Some(c) }
+        }
+    }
+    .None
+}

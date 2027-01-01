@@ -26,6 +26,10 @@ storage/changes.blood        change history and event debounce
 storage_worker.blood         the desktop program's background task and page state
 ui/storage_pages.blood       storage page and disk details
 
+storage/smart.blood          checks the helper's reply, judges ATA health
+elevation.blood, elevation_native.c   start the helper with consent and receive one reply
+
+storage/helper/              separate program, the only code that runs as administrator
 storage/probe/               read-only command-line probe
 ```
 
@@ -52,7 +56,7 @@ storage/probe/               read-only command-line probe
 
 | Phase | Addition |
 |---|---|
-| S03 | ATA health, with an elevated helper only if needed. NVMe health rules and temperature polling are done |
+| S03 | Test directly connected SATA disks without elevation. NVMe health and the elevated helper are done |
 | S04 | Scanner in its own worker, with a separate read-only data handle |
 | S05 | Test-file engine, behind a separate write service |
 | S06 | Benchmark engine, sharing S05's file safety |

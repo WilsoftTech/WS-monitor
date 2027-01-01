@@ -1,0 +1,43 @@
+namespace wilsoft_storage_helper
+
+pub extern service HelperNative {
+    fn run(disk: u32, id_high: u64, id_low: u64) -> u32 = "wsh_run"
+}
+
+@derive(Copy, Eq)
+pub struct HelperRequest {
+    pub disk: u32
+    pub id_high: u64
+    pub id_low: u64
+}
+
+priv fn hex_u64(s: str, from: u64) -> Option<u64> {
+    let out: u64 = 0
+    for i in from..from + 16 {
+        let c = s.byte(i)
+        let digit: u8 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { return .None }
+        out = (out << 4) | digit.to_u64()
+    }
+    .Some(out)
+}
+
+/// Accepts exactly: `1`, a disk number of one to three digits, and 32 lowercase hexadecimal digits.
+pub fn parse_request(args: Vec<str>) -> Option<HelperRequest> {
+    if args.len() != 3 || args[0] != "1" || args[2].len() != 32 { return .None }
+    let number = args[1]
+    if number.len() == 0 || number.len() > 3 || (number.len() > 1 && number.byte(0) == 48) { return .None }
+    let disk: u32 = 0
+    for i in 0..number.len() {
+        let c = number.byte(i)
+        if c < 48 || c > 57 { return .None }
+        disk = disk * 10 + (c - 48).to_u32()
+    }
+    let .Some(high) = hex_u64(args[2], 0) else { return .None }
+    let .Some(low) = hex_u64(args[2], 16) else { return .None }
+    .Some(HelperRequest { disk: disk, id_high: high, id_low: low })
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let .Some(r) = parse_request(std.os.args()) else { return 2u8 }
+    provide { HelperNative } { HelperNative.run(r.disk, r.id_high, r.id_low).to_u8() }
+}

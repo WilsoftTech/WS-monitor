@@ -11,12 +11,13 @@ Package {
             "GetNativeSystemInfo",
             "GetComputerNameA",
             "RegGetValueA",
-            "wsm_*"
+            "wsm_*",
+            "wse_*"
         ]
         windows: Link {
-            c_sources: ["collectors/win32_native.c"]
+            c_sources: ["collectors/win32_native.c", "elevation_native.c"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
-            libs: ["kernel32", "advapi32", "pdh", "iphlpapi", "dxgi"]
+            libs: ["kernel32", "advapi32", "pdh", "iphlpapi", "dxgi", "shell32", "ole32", "bcrypt"]
         }
     }
     deps: [

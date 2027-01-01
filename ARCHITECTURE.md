@@ -30,6 +30,7 @@
 | `ui/theme.blood`, `ui/components.blood`, `ui/charts.blood` | Palettes, reusable components, charts |
 | `ui/view.blood`, `ui/pages.blood`, `ui/storage_pages.blood` | Window shell and one function per page |
 | `report.blood`, `live_check.blood`, `bench/` | Diagnostics and benchmarks |
+| `elevation.blood`, `elevation_native.c`, `storage/helper/` | Elevated, on-request reading of SATA health |
 | `storage/`, `storage/probe/` | Storage diagnostics library and probe; see `docs/storage-architecture.md`. Used by the desktop program |
 
 ## Data Flow

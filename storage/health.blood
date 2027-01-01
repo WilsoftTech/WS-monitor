@@ -92,7 +92,7 @@ pub fn health_log_is_blank(h: NvmeHealth) -> bool {
     h.warnings.raw == 0 && h.temperature_c is .None && h.spare_pct == 0 && h.power_cycles == none && h.power_on_hours == none && h.data_units_written == none
 }
 
-priv fn HealthVerdict.add(mut v: HealthVerdict, level: DiskHealth, text: str) {
+pub fn HealthVerdict.add(mut v: HealthVerdict, level: DiskHealth, text: str) {
     v.findings.push(HealthFinding { level: level, text: text.clone() })
     if level == DiskHealth.Critical || v.level != DiskHealth.Critical { v.level = level }
 }

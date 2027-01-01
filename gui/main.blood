@@ -10,7 +10,7 @@ priv fn option_value(args: Vec<str>, name: str) -> Option<str> {
 /// Opens the desktop window. `--page NAME` picks the first page and `--profile MODE` opens one
 /// of the reduced windows used for memory profiling.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    provide { std.tasks.PoolTasks, wilsoft_monitor.Win32Api, wilsoft_monitor.NativeApi, wilsoft_monitor.Win32Probe, wilsoft_monitor.NativeProbe, wilsoft_storage.StorageNative, wilsoft_storage.WindowsStorage, wilsoft_storage.WindowsDeviceWatch, ui.WindowHost } {
+    provide { std.tasks.PoolTasks, wilsoft_monitor.Win32Api, wilsoft_monitor.NativeApi, wilsoft_monitor.Win32Probe, wilsoft_monitor.NativeProbe, wilsoft_storage.StorageNative, wilsoft_storage.WindowsStorage, wilsoft_storage.WindowsDeviceWatch, wilsoft_monitor.ElevationNative, wilsoft_monitor.WindowsElevatedReader, ui.WindowHost } {
         let args = std.os.args()
         let page: Option<wilsoft_monitor.NavSection> = match option_value(args, "--page") {
             .Some(name) => wilsoft_monitor.nav_from_name(name)

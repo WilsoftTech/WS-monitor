@@ -1,6 +1,6 @@
 <#
 Starts the desktop app on a page, optionally clicks points in its own window, and saves PNG captures.
--Clicks is a list of "x,y" in window points (96 DPI units), or "wheel,N" to scroll N steps (negative is down). One capture is taken before the first
+-Clicks is a list of "x,y" in window points (96 DPI units), or "wheel,N" to scroll N steps (negative is down), or "wait,N" for N seconds. One capture is taken before the first
 click and one after each. Input is posted to this app's window only; the desktop is never captured.
 #>
 param([Parameter(Mandatory)][string]$Exe, [string]$Page='storage', [string[]]$Clicks=@(), [Parameter(Mandatory)][string]$Out, [int]$Settle=5, [int]$W=0, [int]$H=0)
@@ -38,6 +38,7 @@ try {
   foreach($c in $Clicks){
     $n++; $q=$c.Split(",")
     if($q[0] -eq "wheel"){ Send-Wheel ([int]$q[1]); [Cap]::Save($h,"$Out-$n.png"); continue }
+    if($q[0] -eq "wait"){ Start-Sleep ([int]$q[1]); [Cap]::Save($h,"$Out-$n.png"); continue }
     $l=[IntPtr](([int]([double]$q[1]*$s) -shl 16) -bor [int]([double]$q[0]*$s))
     foreach($m in @(0x200,0),@(0x201,1),@(0x202,0)){ [void][Cap]::PostMessage($h,$m[0],[IntPtr]$m[1],$l); Start-Sleep -Milliseconds 40 }
     Start-Sleep -Milliseconds 1200; [Cap]::Save($h,"$Out-$n.png")

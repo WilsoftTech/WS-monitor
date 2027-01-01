@@ -1,0 +1,95 @@
+namespace wilsoft_monitor
+
+// Asks the elevated helper to read one disk. See docs/storage-elevated-helper-design.md.
+
+/// Thread-safe: each call uses its own pipe and keeps no state.
+pub shareable extern service ElevationNative {
+    fn read(disk: u32, mut out: [u8], mut stage: u32, mut error: u32) -> i32 = "wse_read"
+}
+
+@derive(Copy, Eq)
+pub enum ElevationFailure {
+    Setup { win32: u32 }
+    HelperMissing
+    Declined
+    NotStarted { win32: u32 }
+    TimedOut
+    /// The helper ended without an answer. `code` is its exit code or a Windows error.
+    NoReply { code: u32 }
+    WrongProcess
+}
+
+/// Keep in step with the stage list in elevation_native.c.
+pub fn elevation_failure(stage: u32, error: u32) -> ElevationFailure {
+    match stage {
+        2 => .HelperMissing
+        3 => .Declined
+        4 => .NotStarted { win32: error }
+        5 => .TimedOut
+        6 => .NoReply { code: error }
+        7 => .WrongProcess
+        _ => .Setup { win32: error }
+    }
+}
+
+pub fn elevation_failure_label(f: ElevationFailure) -> str {
+    match f {
+        ElevationFailure.Setup { win32 } => "Not read: the request could not be prepared (Windows error $win32)."
+        ElevationFailure.HelperMissing => "Not read: wilsoft_storage_helper.exe is not beside this program."
+        ElevationFailure.Declined => "Not read: permission was declined."
+        ElevationFailure.NotStarted { win32 } => "Not read: Windows could not start the helper (error $win32)."
+        ElevationFailure.TimedOut => "Not read: the disk did not answer within 30 seconds."
+        ElevationFailure.NoReply { code } => "Not read: the helper ended without an answer (code $code)."
+        ElevationFailure.WrongProcess => "Not read: the answer came from an unexpected program and was discarded."
+    }
+}
+
+/// Blocks while Windows asks for consent. Call it from a background task only.
+pub shareable service ElevatedReader {
+    fn read_health(disk: u32) -> Vec<u8> fails { ElevationError }
+}
+
+@derive(Copy, Eq)
+pub struct ElevationError {
+    pub why: ElevationFailure
+}
+
+pub layer WindowsElevatedReader: ElevatedReader needs { ElevationNative } {
+    fn read_health(disk: u32) -> Vec<u8> fails { ElevationError } {
+        let out: Vec<u8> = Vec.filled(wilsoft_storage.HELPER_REPLY_BYTES, 0)
+        let stage: u32 = 0
+        let error: u32 = 0
+        if ElevationNative.read(disk, mut out.items.slice_mut(0, wilsoft_storage.HELPER_REPLY_BYTES), mut stage, mut error) == 0 {
+            fail ElevationError { why: elevation_failure(stage, error) }
+        }
+        out
+    }
+}
+
+/// `fingerprint` contains the serial number: never display it.
+pub struct SmartRequest {
+    pub path: str
+    pub fingerprint: str
+    pub disk: u32
+}
+
+pub enum SmartResult {
+    Answer { outcome: wilsoft_storage.SmartOutcome }
+    Failed { why: ElevationFailure }
+}
+
+pub struct SmartAnswer {
+    pub path: str
+    pub fingerprint: str
+    pub at_ns: u64
+    pub result: SmartResult
+}
+
+pub fn run_smart_request(r: SmartRequest) -> SmartAnswer needs { ElevatedReader } {
+    let raw = try ElevatedReader.read_health(r.disk)
+    let result: SmartResult = match move raw {
+        .Ok(b) => .Answer { outcome: wilsoft_storage.read_helper_reply(b.view_of(), r.disk, r.fingerprint) }
+        .Err(e) => .Failed { why: e.why }
+    }
+    SmartAnswer { path: r.path.clone(), fingerprint: r.fingerprint.clone(), at_ns: std.perf.now_ns(), result: result }
+}

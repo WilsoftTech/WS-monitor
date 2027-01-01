@@ -31,7 +31,7 @@
 - Only files listed in the session's own manifest, and still matching it, are deleted.
 - The Windows volume is excluded from full verification. A free-space reserve is always kept.
 
-**Elevation**
+**Elevation** (built in S03 as `storage/helper/`; see `storage-elevated-helper-design.md`)
 - The main application never runs elevated. A small helper performs only the approved diagnostic and then exits.
 - The helper accepts fixed operations only, checks who is calling, and verifies the device itself.
 

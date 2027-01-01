@@ -1,0 +1,17 @@
+namespace wilsoft_storage_helper
+
+const ID: str = "0123456789abcdef00000000000000ff"
+
+test "a well formed request is accepted" {
+    assert parse_request(["1", "12", ID]) == .Some(HelperRequest { disk: 12, id_high: 0x0123456789abcdef, id_low: 255 })
+    assert parse_request(["1", "0", ID]) is .Some(_)
+}
+
+test "every other request is refused" {
+    assert parse_request([]) is .None
+    assert parse_request(["1", "0"]) is .None
+    assert parse_request(["1", "0", ID, "x"]) is .None
+    for version in ["", "0", "2", "11"] { assert parse_request([version.clone(), "0", ID]) is .None }
+    for disk in ["", "-1", "+1", "01", "1000", "4294967296", "C:", "1 ", "٣"] { assert parse_request(["1", disk.clone(), ID]) is .None }
+    for id in ["", "0123456789abcdef00000000000000f", "0123456789abcdef00000000000000ff0", "0123456789ABCDEF00000000000000FF", "0123456789abcdef0000000000000\\..", "0123456789abcdef000000000000000g"] { assert parse_request(["1", "0", id.clone()]) is .None }
+}
