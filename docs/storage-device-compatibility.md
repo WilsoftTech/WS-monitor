@@ -25,6 +25,7 @@ Health values matched smartctl 7.5; see `storage-health-methodology.md`.
 | Identity, capacity, sectors, partitions | Supported |
 | Media type, failure prediction | Bridge restricted (error 1) |
 | Temperature, NVMe health | Bridge restricted (error 87) |
+| Surface scan as administrator | Full scan works. Quick scan not tested |
 
 A flash drive has no separate bridge. Here the status only means that the device does not answer the query.
 

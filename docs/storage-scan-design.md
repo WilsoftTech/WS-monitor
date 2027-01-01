@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. One quick scan of a real disk has finished; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. One quick scan and one full scan of real disks have finished; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -68,7 +68,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | Quick scan done on one disk. The rest is listed under "Still open" |
+| Live test | Quick scan done on one disk, full scan on another. The rest is listed under "Still open" |
 
 ## Test results
 
@@ -106,8 +106,26 @@ The duration was not recorded. The scan sampled about 0.4% of the disk, so it sa
 
 **This disk has a connection problem that the scan did not show.** Windows logged paging errors on disk 1, this disk's number earlier the same day, at 15:14:40, before the app started. Earlier that day it logged lost writes on this volume. A clean scan does not rule out a fault in the cable, port or enclosure.
 
+### Live full scan, 2027-01-01
+
+Started by the user from the desktop app, and read from the app window afterwards, like the quick scan.
+
+| Item | Result |
+|---|---|
+| Disk | SanDisk Cruzer Blade USB stick, 15,682,240,512 bytes (14.61 GiB) |
+| Blocks | 14,956 of 14,956 read, which is the whole disk |
+| Unreadable or unanswered | None |
+| Slowest block | 231 ms. No square on the map was marked as over 0.5 s |
+| Text shown | "Every block could be read." |
+| Windows log | One controller error (event 11) for this disk, at 15:20:01. See below |
+
+The scan ran between 15:18 and 16:26. Its exact start, end and duration were not recorded, so it is not known whether the controller error fell inside it.
+
+That error probably comes from the other USB disk, not from the stick. Windows logged five such errors for the stick that day, and each came within about two seconds of the Verbatim enclosure dropping off USB. Both are connected to the same USB root hub. The enclosure dropped off again after the scan, 15 times between 16:26:39 and 16:26:56.
+
 ## Still open
 
-1. Live: Stop during a scan, a full scan, and scans of the USB stick and the NVMe disk.
+1. Live: Stop during a scan, and a scan of the NVMe disk.
 2. Unplugging a disk during a scan, and a disk with real errors.
 3. The computer may go to sleep during a long full scan. Nothing prevents that yet.
+4. The page does not show how long a scan took, so live records lack it.
