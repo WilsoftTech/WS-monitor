@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. One quick scan and one full scan of real disks have finished; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. One quick scan and one full scan of real disks have finished, and a third was stopped by the user; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -56,7 +56,7 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 | Any unreadable or unanswered block | Problems found, with counts, and advice to back up |
 | Stopped early | How far it got. Never a verdict on the disk |
 
-The page also shows the time taken, counted from when the disk was ready, without the wait for permission. It was added after the two live scans below and has not yet been seen in a live scan.
+The page also shows the time taken, counted from when the disk was ready, without the wait for permission. It was added after the first two live scans below, so they lack it.
 
 Response times are shown, not judged: slow is not bad. A flash disk may answer quickly for blocks that hold no data, without reading its memory cells. Through USB, an error can come from the cable or enclosure, and the page must say so.
 
@@ -70,7 +70,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | Quick scan done on one disk, full scan on another. The rest is listed under "Still open" |
+| Live test | Quick scan done on one disk, full scan and Stop on another. The rest is listed under "Still open" |
 
 ## Test results
 
@@ -125,8 +125,26 @@ The scan ran between 15:18 and 16:26. Its exact start, end and duration were not
 
 That error probably comes from the other USB disk, not from the stick. Windows logged five such errors for the stick that day, and each came within about two seconds of the Verbatim enclosure dropping off USB. Both are connected to the same USB root hub. The enclosure dropped off again after the scan, 15 times between 16:26:39 and 16:26:56.
 
+### Live stop, 2027-01-01
+
+Started and stopped by the user from the desktop app, and read from the app window afterwards.
+
+| Item | Result |
+|---|---|
+| Disk and mode | The same SanDisk stick, full scan |
+| Blocks | 126 of 14,956 read, 126 MiB |
+| Unreadable or unanswered | None |
+| Time taken | 7 s |
+| Slowest block | 193 ms |
+| Text shown | "Stopped before the end. No read errors in the 126 blocks read." |
+| Page afterwards | Map kept, unread squares still empty, both scan buttons offered again |
+| Helper | No helper process was running at 17:01:20 |
+| Windows log | No disk errors, and neither USB disk dropped off, between the start of the app (16:48:51) and that check |
+
+How quickly the helper ended after Stop was pressed was not measured here. With a file in place of the disk it took 31 ms.
+
 ## Still open
 
-1. Live: Stop during a scan, and a scan of the NVMe disk.
+1. Live: a scan of the NVMe disk.
 2. Unplugging a disk during a scan, and a disk with real errors.
 3. The computer may go to sleep during a long full scan. Nothing prevents that yet.
