@@ -113,14 +113,14 @@ test "a stopped scan is never a verdict on the disk" {
     assert refused.stop == ScanStop.ReadRefused { win32: 5 } && refused.done == 5
     let stopped = ScanState.new(p)
     stopped.add(answer(p, 0, 0, 10))
-    stopped.cancel()
+    stopped.end(.Cancelled)
     stopped.add(answer(p, 1, 23, 10))
     assert stopped.stop == ScanStop.Cancelled && stopped.done == 1 && stopped.unreadable == 0
     for s in [gone, refused, stopped] {
         assert !scan_result_label(s).contains("Problems") && !scan_result_label(s).contains("Every block")
     }
     let finished = scan_all(p, std.u64.MAX, 0)
-    finished.cancel()
+    finished.end(.Cancelled)
     assert finished.stop == ScanStop.Finished
 }
 
@@ -171,4 +171,55 @@ test "a disk with a health warning asks for a backup before a scan" {
     assert scan_warning(.Caution) is .Some(_)
     assert scan_warning(.Healthy) is .None
     assert scan_warning(.Unknown) is .None
+}
+
+test "a scan stops after a hundred problems" {
+    let p = must_plan(.Full, 500 * 1048576)
+    let s = ScanState.new(p)
+    for i in 0..p.count { s.add(answer(p, i, 23, 10)) }
+    assert s.stop == ScanStop.TooManyProblems && s.unreadable == SCAN_PROBLEMS_MAX && s.done == SCAN_PROBLEMS_MAX
+    assert scan_result_label(s).contains("stopped early")
+}
+
+test "a scan stops after three unanswered blocks in a row but not when answers return" {
+    let p = must_plan(.Full, 20 * 1048576)
+    let s = ScanState.new(p)
+    for code in [1460u32, 1460, 0, 1460, 995] { s.add(answer(p, s.done, code, 10)) }
+    assert s.stop == ScanStop.Running && s.no_answer == 4
+    s.add(answer(p, 5, 121, 10))
+    assert s.stop == ScanStop.TooManyProblems && s.done == 6
+}
+
+fn scan_header(disk: u32, full: u32) -> std.bytes.Bytes {
+    let b = zeros(SCAN_HEADER_BYTES)
+    b.put_u32_le(0, 0x32485357)
+    b.put_u32_le(4, 2)
+    b.put_u32_le(8, disk)
+    b.put_u32_le(16, 160)
+    b.put_u32_le(20, 32)
+    b.put_u32_le(24, full)
+    put_bytes(mut b, 32, fixture_descriptor(7, "SN-1"))
+    b.put_u32_le(1056 + 20, 512)
+    b.put_u64_le(1056 + 24, 1024000)
+    b
+}
+
+test "a scan header gives a plan only for the disk and mode that were asked for" {
+    let b = scan_header(3, 1)
+    assert read_scan_header(b.view_of(), 3, .Full, expected()?) is .Ready { plan } && plan.capacity == 1024000 && plan.count == 1
+    assert read_scan_header(b.view_of(), 4, .Full, expected()?) is .BadReply
+    assert read_scan_header(b.view_of(), 3, .Quick, expected()?) is .BadReply
+    assert read_scan_header(b.view_of(), 3, .Full, "another") is .OtherDisk
+    assert read_scan_header(b.view_of(), 3, .Full, "") is .OtherDisk
+    b.put_u32_le(12, 5)
+    assert read_scan_header(b.view_of(), 3, .Full, expected()?) is .Refused { win32 } && win32 == 5
+}
+
+test "damaged scan headers give no plan" {
+    for n in [0u64, 1, 32, 1311, 1313] { assert read_scan_header(zeros(n).view_of(), 0, .Quick, "f") is .BadReply }
+    for at in [0u64, 4, 16, 20, 28] {
+        let b = scan_header(3, 1)
+        b.put_u32_le(at, 0xFFFFFFFF)
+        assert read_scan_header(b.view_of(), 3, .Full, expected()?) is .BadReply
+    }
 }

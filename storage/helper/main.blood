@@ -2,6 +2,7 @@ namespace wilsoft_storage_helper
 
 pub extern service HelperNative {
     fn run(disk: u32, id_high: u64, id_low: u64) -> u32 = "wsh_run"
+    fn scan(disk: u32, full: u32, id_high: u64, id_low: u64) -> u32 = "wsh_scan"
 }
 
 @derive(Copy, Eq)
@@ -21,9 +22,21 @@ priv fn hex_u64(s: str, from: u64) -> Option<u64> {
     .Some(out)
 }
 
-/// Accepts exactly: `1`, a disk number of one to three digits, and 32 lowercase hexadecimal digits.
+/// A health reading. Accepts exactly: `1`, a disk number of one to three digits, and 32 lowercase hexadecimal digits.
 pub fn parse_request(args: Vec<str>) -> Option<HelperRequest> {
-    if args.len() != 3 || args[0] != "1" || args[2].len() != 32 { return .None }
+    if args.len() != 3 || args[0] != "1" { return .None }
+    parse_target(args)
+}
+
+/// A surface scan. Accepts exactly: `2`, the same two values, and `quick` or `full`. The second part is true for `full`.
+pub fn parse_scan_request(args: Vec<str>) -> Option<(HelperRequest, bool)> {
+    if args.len() != 4 || args[0] != "2" || (args[3] != "quick" && args[3] != "full") { return .None }
+    let .Some(r) = parse_target(args) else { return .None }
+    .Some((r, args[3] == "full"))
+}
+
+priv fn parse_target(args: Vec<str>) -> Option<HelperRequest> {
+    if args[2].len() != 32 { return .None }
     let number = args[1]
     if number.len() == 0 || number.len() > 3 || (number.len() > 1 && number.byte(0) == 48) { return .None }
     let disk: u32 = 0
@@ -38,6 +51,10 @@ pub fn parse_request(args: Vec<str>) -> Option<HelperRequest> {
 }
 
 pub fn main() -> u8 needs { std.sys.Env } {
-    let .Some(r) = parse_request(std.os.args()) else { return 2u8 }
+    let args = std.os.args()
+    if parse_scan_request(args) is .Some(s) {
+        return provide { HelperNative } { HelperNative.scan(s.0.disk, if s.1 { 1 } else { 0 }, s.0.id_high, s.0.id_low).to_u8() }
+    }
+    let .Some(r) = parse_request(args) else { return 2u8 }
     provide { HelperNative } { HelperNative.run(r.disk, r.id_high, r.id_low).to_u8() }
 }

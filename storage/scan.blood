@@ -1,7 +1,7 @@
 namespace wilsoft_storage
 
 // The calculation half of the read-only surface scan: which blocks to read, and what the answers mean.
-// Nothing here reads a disk. Records will come from a program with administrator rights and describe what
+// Nothing here reads a disk. Records come from a program with administrator rights and describe what
 // a device did, so they are checked like any other reply. See docs/storage-scan-design.md.
 
 pub const SCAN_BLOCK_BYTES: u64 = 1048576
@@ -10,6 +10,11 @@ pub const QUICK_SCAN_BLOCKS: u64 = 4096
 /// Squares on the surface map.
 pub const SCAN_CELLS_MAX: u64 = 512
 pub const SCAN_RECORD_BYTES: u64 = 32
+/// Keep in step with `WshScanHeader` in helper/helper_native.c.
+pub const SCAN_HEADER_BYTES: u64 = 1312
+/// A scan stops after this many problem blocks, or this many unanswered ones in a row, to spare a failing disk.
+pub const SCAN_PROBLEMS_MAX: u64 = 100
+pub const SCAN_SILENT_MAX: u64 = 3
 
 @derive(Copy, Eq)
 pub enum ScanMode {
@@ -110,6 +115,10 @@ pub enum ScanStop {
     Finished
     Cancelled
     DiskGone
+    /// Enough problems were found to answer the question, and more reading could do harm.
+    TooManyProblems
+    /// The helper stopped sending before the end.
+    Lost
     /// Windows refused a read for a reason that does not describe the disk's surface.
     ReadRefused { win32: u32 }
     /// A record did not match the plan, so nothing after it can be trusted.
@@ -125,12 +134,14 @@ pub struct ScanState {
     pub unreadable: u64
     pub no_answer: u64
     pub slowest_micros: u32
+    /// Unanswered blocks since the last answer.
+    pub silent: u64
     pub stop: ScanStop
 }
 
 pub fn ScanState.new(plan: ScanPlan) -> ScanState {
     let empty = ScanCell { read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0 }
-    ScanState { plan: plan, cells: Vec.filled(std.num.min(plan.count, SCAN_CELLS_MAX), empty), done: 0, bytes_read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0, stop: .Running }
+    ScanState { plan: plan, cells: Vec.filled(std.num.min(plan.count, SCAN_CELLS_MAX), empty), done: 0, bytes_read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0, silent: 0, stop: .Running }
 }
 
 /// The square that shows step `i`. Divides first, so that no disk size can overflow.
@@ -152,7 +163,9 @@ pub fn ScanState.add(mut s: ScanState, r: ScanRecord) {
         return
     }
     let at = s.cell_of(r.step)
-    match read_outcome(r.win32) {
+    let outcome = read_outcome(r.win32)
+    s.silent = if outcome == ReadOutcome.NoAnswer { s.silent + 1 } else { 0 }
+    match outcome {
         ReadOutcome.Good => {
             s.cells[at].read += 1
             s.cells[at].slowest_micros = std.num.max(s.cells[at].slowest_micros, r.micros)
@@ -177,10 +190,15 @@ pub fn ScanState.add(mut s: ScanState, r: ScanRecord) {
         }
     }
     s.done += 1
-    if s.done == s.plan.count { s.stop = .Finished }
+    if s.done == s.plan.count {
+        s.stop = .Finished
+    } else if s.unreadable + s.no_answer >= SCAN_PROBLEMS_MAX || s.silent >= SCAN_SILENT_MAX {
+        s.stop = .TooManyProblems
+    }
 }
 
-pub fn ScanState.cancel(mut s: ScanState) { if s.stop == ScanStop.Running { s.stop = .Cancelled } }
+/// Ends a running scan for a reason outside the records.
+pub fn ScanState.end(mut s: ScanState, why: ScanStop) { if s.stop == ScanStop.Running { s.stop = why } }
 
 /// Whole percent, rounded down, so that 100 appears only when every block was answered.
 pub fn ScanState.percent(s: ScanState) -> u64 {
@@ -194,13 +212,16 @@ pub fn scan_result_label(s: ScanState) -> str {
     let bad = s.unreadable + s.no_answer
     if bad > 0 {
         let what = "${s.unreadable} unreadable and ${s.no_answer} unanswered out of ${s.done} blocks read."
-        return "Problems found: $what Back up the files on this disk now."
+        let early = if s.stop == ScanStop.TooManyProblems { " The scan stopped early to spare the disk." } else { "" }
+        return "Problems found: $what$early Back up the files on this disk now."
     }
     match s.stop {
         ScanStop.Running => "No read errors so far."
         ScanStop.Finished => if s.plan.count == s.plan.total { "Every block could be read." } else { "No read errors in the ${s.done} blocks sampled. The rest of the disk was not read." }
         ScanStop.Cancelled => "Stopped before the end. No read errors in the ${s.done} blocks read."
         ScanStop.DiskGone => "The disk was disconnected during the scan. No read errors before that."
+        ScanStop.TooManyProblems => "Stopped after too many problems."
+        ScanStop.Lost => "The scan helper stopped before the end. No read errors in the ${s.done} blocks read."
         ScanStop.ReadRefused { win32 } => "Windows refused a read (error $win32), so the scan stopped. This says nothing about the disk's condition."
         ScanStop.BadRecord => "The scan's answers were damaged, so it stopped. This says nothing about the disk's condition."
     }
@@ -212,4 +233,43 @@ pub fn scan_warning(level: DiskHealth) -> Option<str> {
         DiskHealth.Critical | DiskHealth.Caution => .Some("This disk already shows a health warning. Back up its files before scanning, because a long scan can make a failing disk worse.")
         DiskHealth.Healthy | DiskHealth.Unknown => .None
     }
+}
+
+/// Any disk whose size and identity Windows reported, including the one Windows runs from.
+pub fn scan_can_be_asked(d: PhysicalDisk) -> bool {
+    if d.number is .None || d.id.fingerprint.is_empty() { return false }
+    let .Value { value: g } = d.geometry else { return false }
+    plan_scan(.Quick, g.capacity_bytes, g.sector_bytes.to_u64()) is .Some(_)
+}
+
+@derive(Copy, Eq)
+pub enum ScanStart {
+    Ready { plan: ScanPlan }
+    /// The helper could not use the disk.
+    Refused { win32: u32 }
+    /// The disk with this number is no longer the one that was asked about.
+    OtherDisk
+    BadReply
+}
+
+/// Checks that the helper opened the expected disk before any record is believed.
+pub fn read_scan_header(b: [u8], disk: u32, mode: ScanMode, fingerprint: str) -> ScanStart {
+    let start = try scan_start(b, disk, mode, fingerprint)
+    if start is .Ok(s) { s } else { .BadReply }
+}
+
+priv fn scan_start(b: [u8], disk: u32, mode: ScanMode, fingerprint: str) -> ScanStart fails { ParseError } {
+    if b.len() != SCAN_HEADER_BYTES || read_u32(b, 0)? != 0x32485357 || read_u32(b, 4)? != 2 || read_u32(b, 8)? != disk { return .BadReply }
+    if read_u32(b, 24)? != (if mode == ScanMode.Full { 1 } else { 0 }) || read_u32(b, 28)? != 0 { return .BadReply }
+    let error = read_u32(b, 12)?
+    if error != 0 { return .Refused { win32: error } }
+    let have = read_u32(b, 16)?.to_u64()
+    let geometry = read_u32(b, 20)?.to_u64()
+    if have > 1024 { fail .BadLength { at: 16 } }
+    if geometry > 256 { fail .BadLength { at: 20 } }
+    let d = parse_device_descriptor(b[32..32 + have])?
+    let g = parse_geometry(b[1056..1056 + geometry])?
+    if fingerprint.is_empty() || disk_identity("", d, g.capacity_bytes).fingerprint != fingerprint { return .OtherDisk }
+    let .Some(plan) = plan_scan(mode, g.capacity_bytes, g.sector_bytes.to_u64()) else { return .BadReply }
+    .Ready { plan: plan }
 }

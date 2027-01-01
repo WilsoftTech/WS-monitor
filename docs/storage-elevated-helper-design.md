@@ -2,6 +2,8 @@
 
 **Status: built, for development use only until it is signed and installed under Program Files.** Written 2027-01-01 for Phase S03. Code: `storage/helper/`, `elevation_native.c`, `elevation.blood`, `storage/smart.blood`.
 
+**Since S04 the helper also has a scan mode,** with protocol version 2, a read-only handle and a longer life. It is described in `storage-scan-design.md`. The rest of this page is about the health reading.
+
 ## Original recommendation
 
 The test below led to building the helper for USB enclosures. Routes A and B remain open for directly connected disks.

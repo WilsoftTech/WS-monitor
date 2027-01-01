@@ -150,7 +150,7 @@ pub fn smart_row_label(a: wilsoft_storage.SmartAttribute, limits: Vec<wilsoft_st
 }
 
 priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
-    let busy = s.storage.smart_busy is .Some(_)
+    let busy = s.storage.smart_busy is .Some(_) || s.storage.scanning()
     let here = s.storage.smart_busy is .Some(path) && path == d.id.path
     if s.storage.smart_answer(d.id.path) is .Some(a) {
         if smart_problem(a.result) is .Some(text) { note(p, mut v, "problem", text) }
@@ -171,7 +171,7 @@ priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut
     note(p, mut v, "consent", "Windows will ask for administrator permission. The disk is only read, and may spin up.")
 }
 
-priv fn plain_number(n: u64) -> str { counter_label(wilsoft_storage.Counter128 { lo: n, hi: 0 }) }
+fn plain_number(n: u64) -> str { counter_label(wilsoft_storage.Counter128 { lo: n, hi: 0 }) }
 
 /// "3 entries, newest is number 1 234, sector 56".
 pub fn error_group_label(g: wilsoft_storage.NvmeErrorGroup) -> str {
@@ -265,7 +265,7 @@ pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<
     }
     if t.volumes.len() == 0 { collector_empty(p, mut v, t.volume_health, "drives") }
     draw_device_log(s, p, mut v)
-    note(p, mut v, "define", "Active is the share of time the disk was busy. Network drives are listed but not polled, because an unreachable share can stall for many seconds. This page only reads device information.")
+    note(p, mut v, "define", "Active is the share of time the disk was busy. Network drives are listed but not polled, because an unreachable share can stall for many seconds. Nothing on this page writes to a disk.")
 }
 
 priv fn draw_disk_cards(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
@@ -349,6 +349,7 @@ priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_s
     }
     draw_health(s, p, d, mut v)
     draw_error_log(p, d, mut v)
+    draw_scan(s, p, l, inv, d, mut v)
     card(p, mut v, "connection", "CONNECTION") { mut v =>
         kv_row(p, mut v, "bus", "Connected by", wilsoft_storage.bus_label(bus))
         if d.usb is .Some(u) {

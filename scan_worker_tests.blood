@@ -1,0 +1,192 @@
+namespace wilsoft_monitor
+
+// An invented helper and invented disks only. Nothing here asks Windows for anything.
+
+const SCAN_BLOCKS: u64 = 20
+
+/// Sends `bytes` in pieces of `piece`, then nothing more if `quiet`, otherwise it ends like a stopped helper.
+layer ScriptedScanner(bytes: Vec<u8>, piece: u64, quiet: bool, at: std.sync.Atomic<u64>, closed: std.sync.Atomic<u32>): ElevatedScanner {
+    fn open(disk: u32, full: bool) -> u64 fails { ElevationError } {
+        let _ = full
+        if disk == 99 { fail ElevationError { why: .Declined } }
+        7
+    }
+    fn read(scan: u64, mut out: Vec<u8>) -> u64 fails { ElevationError } {
+        let _ = scan
+        let from = at.load(std.sync.Ordering.Acquire)
+        let n = std.num.min(piece, bytes.len() - from)
+        if n == 0 && !quiet { fail ElevationError { why: .NoReply { code: 12 } } }
+        for i in 0..n { out[i] = bytes[from + i] }
+        at.store(from + n, std.sync.Ordering.Release)
+        n
+    }
+    fn close(scan: u64) {
+        let _ = scan
+        closed.store(closed.load(std.sync.Ordering.Acquire) + 1, std.sync.Ordering.Release)
+    }
+}
+
+fn scan_disk(path: str, serial: str) -> wilsoft_storage.PhysicalDisk {
+    let d = stick(path, serial, 1)
+    let .Value { value: id } = d.identity else { return d }
+    d.id = wilsoft_storage.disk_identity(path, id, SCAN_BLOCKS * 1048576)
+    d.geometry = .Value { value: wilsoft_storage.DiskGeometry { sector_bytes: 512, capacity_bytes: SCAN_BLOCKS * 1048576 } }
+    d
+}
+
+/// A header for `scan_disk(_, "SN-1")` followed by `count` records. Record `bad` carries `win32`.
+fn scan_bytes(count: u64, bad: u64, win32: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.from_vec(Vec.filled(wilsoft_storage.SCAN_HEADER_BYTES, 0))
+    b.put_u32_le(0, 0x32485357)
+    b.put_u32_le(4, 2)
+    b.put_u32_le(8, 1)
+    b.put_u32_le(16, 128)
+    b.put_u32_le(20, 32)
+    b.put_u32_le(24, 1)
+    b.put_u32_le(32, 40)
+    b.put_u32_le(36, 128)
+    b.put_u16_le(42, 1)
+    b.put_u32_le(44, 40)
+    b.put_u32_le(48, 50)
+    b.put_u32_le(52, 60)
+    b.put_u32_le(56, 70)
+    b.put_u32_le(60, 7)
+    b.copy_from_str(72, "ACME", 0, 4)
+    b.copy_from_str(82, "Stick", 0, 5)
+    b.copy_from_str(92, "1", 0, 1)
+    b.copy_from_str(102, "SN-1", 0, 4)
+    b.put_u32_le(1076, 512)
+    b.put_u64_le(1080, SCAN_BLOCKS * 1048576)
+    for i in 0..count {
+        b.push_u64_le(i)
+        b.push_u64_le(i * 1048576)
+        b.push_u32_le(1048576)
+        b.push_u32_le(if i == bad { win32 } else { 0 })
+        b.push_u32_le(1500)
+        b.push_u32_le(0)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn scan_state() -> StorageState {
+    let s = StorageState.new()
+    s.ingest(found(move [scan_disk("a", "SN-1"), scan_disk("b", "SN-2")]))
+    s
+}
+
+struct ScanTrial {
+    last: ScanReport
+    closes: u32
+}
+
+fn run_scripted(bytes: Vec<u8>, piece: u64, quiet: bool, at: std.sync.Atomic<u64>, closed: std.sync.Atomic<u32>, request: ScanRequest, l: ScanLink) -> ScanReport {
+    provide { ScriptedScanner(bytes.clone(), piece, quiet, at, closed) } { run_scan(request, l) }
+}
+
+fn try_scan(disk: u32, bytes: Vec<u8>, piece: u64, quiet: bool, cancel: bool) -> ScanTrial {
+    let l = ScanLink.new()
+    if cancel { l.ctl.cancel() }
+    let closed: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    let page = scan_state()
+    let request = page.begin_scan("a", .Full) ?? ScanRequest { path: "", fingerprint: "", disk: 0, mode: .Full }
+    request.disk = disk
+    let at: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let last = run_scripted(bytes, piece, quiet, at, closed, request, l)
+    ScanLink.release(move l)
+    ScanTrial { last: last, closes: closed.load(std.sync.Ordering.Acquire) }
+}
+
+test "a scan is understood however its bytes are split" {
+    for piece in [1u64, 31, 33, 1312, 4096] {
+        let t = try_scan(1, scan_bytes(SCAN_BLOCKS, 4, 23), piece, true, false)
+        assert t.closes == 1
+        assert t.last is .Map { state } && state.stop == wilsoft_storage.ScanStop.Finished && state.unreadable == 1 && state.done == SCAN_BLOCKS
+    }
+}
+
+test "every early end closes the helper and keeps what was learned" {
+    let lost = try_scan(1, scan_bytes(8, 99, 0), 4096, false, false)
+    assert lost.closes == 1 && lost.last is .Map { state } && state.stop == wilsoft_storage.ScanStop.Lost && state.done == 8
+    let torn = try_scan(1, scan_bytes(8, 99, 0).slice(0, 1312 + 40), 4096, false, false)
+    assert torn.last is .Map { state } && state.stop == wilsoft_storage.ScanStop.Lost && state.done == 1
+    let gone = try_scan(1, scan_bytes(8, 3, 1167), 4096, true, false)
+    assert gone.closes == 1 && gone.last is .Map { state } && state.stop == wilsoft_storage.ScanStop.DiskGone && state.done == 3
+    let cancelled = try_scan(1, scan_bytes(8, 99, 0), 4096, true, true)
+    assert cancelled.closes == 1 && cancelled.last is .CancelledEarly
+}
+
+test "a scan that never starts says why and blames no disk" {
+    let declined = try_scan(99, [], 1, true, false)
+    assert declined.closes == 0 && declined.last is .NotStarted { why } && why == ElevationFailure.Declined
+    let silent = try_scan(1, [], 1, false, false)
+    assert silent.closes == 1 && silent.last is .NotStarted { .. }
+    let other = try_scan(2, scan_bytes(1, 99, 0), 4096, true, false)
+    assert other.last is .NotScanned { start } && start is .BadReply
+    for r in [declined.last, silent.last, other.last, ScanReport.CancelledEarly] {
+        assert scan_report_ended(r)
+        assert scan_problem(r) is .Some(text) && !text.contains("Problems found")
+    }
+}
+
+test "one scan runs at a time and blocks health readings by the helper" {
+    let s = scan_state()
+    assert s.begin_scan("gone", .Quick) is .None
+    assert s.begin_scan("a", .Quick) is .Some(r) && r.disk == 1 && r.mode == wilsoft_storage.ScanMode.Quick
+    assert s.scanning()
+    assert s.begin_scan("b", .Quick) is .None
+    assert s.begin_smart("b") is .None
+    s.ingest_scan(.CancelledEarly)
+    assert !s.scanning()
+    assert s.begin_scan("b", .Full) is .Some(_)
+}
+
+test "a disk without a known size cannot be scanned" {
+    let s = StorageState.new()
+    s.ingest(found(move [stick("p", "SN-1", 1)]))
+    assert s.begin_scan("p", .Quick) is .None
+}
+
+test "a replaced disk does not inherit a scan" {
+    let s = scan_state()
+    assert s.begin_scan("a", .Quick) is .Some(_)
+    assert s.scan_of(scan_disk("a", "SN-1")) is .Some(_)
+    assert s.scan_of(scan_disk("a", "SN-9")) is .None
+    assert s.scan_of(scan_disk("b", "SN-1")) is .None
+}
+
+test "the scan task delivers a last report and stops" {
+    let l = ScanLink.new()
+    let page = scan_state()
+    let request = page.begin_scan("a", .Full)
+    assert request is .Some(r) && l.asks.try_send(r.clone()).is_ok()
+    let ended = provide { std.tasks.PoolTasks } { wait_for_scan(l) }
+    ScanLink.release(move l)
+    assert ended
+}
+
+fn wait_for_scan(l: ScanLink) -> bool needs { std.tasks.Tasks } {
+    let ended = false
+    provide { ScriptedScanner(scan_bytes(SCAN_BLOCKS, 99, 0), 64, true, std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u32)) } {
+        scope {
+            let worker = fork { run_scan_worker(l) }
+            for i in 0..50u64 {
+                let _ = i
+                if l.updates.recv_timeout(5_000_000_000) is .Ok(r) { if scan_report_ended(r) { ended = r is .Map { state } && state.stop == wilsoft_storage.ScanStop.Finished; break } } else { break }
+            }
+            l.ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+    }
+    ended
+}
+
+test "the worst block decides the colour of a map square" {
+    let c = wilsoft_storage.ScanCell { read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0 }
+    assert cell_kind(c) == CellKind.NotRead
+    c.read = 2
+    assert cell_kind(c) == CellKind.Read
+    c.slowest_micros = SCAN_SLOW_MICROS + 1
+    assert cell_kind(c) == CellKind.Slow
+    c.no_answer = 1
+    assert cell_kind(c) == CellKind.Problem
+}

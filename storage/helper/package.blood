@@ -16,7 +16,7 @@ Package {
     }
     windows: Windows {
         product: "Wilsoft System Monitor"
-        description: "Wilsoft Storage Helper (reads disk health)"
+        description: "Wilsoft Storage Helper (reads disk health and scans disks)"
         company: "Wilsoft Labs"
     }
 }

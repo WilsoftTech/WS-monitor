@@ -15,3 +15,19 @@ test "every other request is refused" {
     for disk in ["", "-1", "+1", "01", "1000", "4294967296", "C:", "1 ", "٣"] { assert parse_request(["1", disk.clone(), ID]) is .None }
     for id in ["", "0123456789abcdef00000000000000f", "0123456789abcdef00000000000000ff0", "0123456789ABCDEF00000000000000FF", "0123456789abcdef0000000000000\\..", "0123456789abcdef000000000000000g"] { assert parse_request(["1", "0", id.clone()]) is .None }
 }
+
+test "a well formed scan request is accepted" {
+    assert parse_scan_request(["2", "12", ID, "quick"]) == .Some((HelperRequest { disk: 12, id_high: 0x0123456789abcdef, id_low: 255 }, false))
+    assert parse_scan_request(["2", "0", ID, "full"]) is .Some(r) && r.1
+}
+
+test "every other scan request is refused" {
+    assert parse_scan_request([]) is .None
+    assert parse_scan_request(["2", "0", ID]) is .None
+    assert parse_scan_request(["2", "0", ID, "full", "x"]) is .None
+    assert parse_scan_request(["1", "0", ID, "full"]) is .None
+    assert parse_request(["2", "0", ID]) is .None
+    for mode in ["", "Full", "full ", "write", "1", "quickfull"] { assert parse_scan_request(["2", "0", ID, mode.clone()]) is .None }
+    for disk in ["", "-1", "01", "1000", "C:"] { assert parse_scan_request(["2", disk.clone(), ID, "quick"]) is .None }
+    assert parse_scan_request(["2", "0", "0123456789ABCDEF00000000000000FF", "quick"]) is .None
+}

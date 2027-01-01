@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: calculation core built and tested. The part that reads a disk is not built and needs approval.** Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`.
+**Status: built and approved, not yet run on a real disk.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -35,7 +35,7 @@ A record holds the step, offset, length, Windows error and time. **Disk contents
 | The helper works out the blocks itself, and the app works them out again | A record that differs from the app's plan stops the scan |
 | The 25-second limit becomes a limit per read for this mode | A full scan can take hours. If the app disappears, the next record fails and the helper ends |
 
-Each read is unbuffered and can be cancelled. After 10 seconds without an answer it is cancelled and recorded as unanswered. A driver that ignores the cancellation can still hold the helper; the app then stops waiting and says so.
+Each read is unbuffered and can be cancelled. After 10 seconds without an answer it is cancelled and recorded as unanswered. If the cancellation is ignored for 5 more seconds, the helper reports the block as unanswered and ends. The app stops waiting after 30 seconds without any record.
 
 ## Rules
 
@@ -44,7 +44,8 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 3. One scan at a time, and no S.M.A.R.T. reading during it.
 4. A failed block is read once. Repeated attempts strain a failing disk.
 5. The scan stops when the disk disappears, when Windows refuses a read for another reason, or when a record does not match.
-6. It should also stop after many problems. The limit is open; see below.
+6. It also stops after 100 problem blocks, or 3 unanswered in a row.
+7. Any disk may be scanned, including the one Windows runs from. That page adds a note that the computer may feel slow.
 
 ## Wording
 
@@ -65,19 +66,32 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Record parsing and checking against the plan | Done |
 | Surface map of up to 512 squares, totals, percent | Done |
 | Result and warning texts | Done |
-| Helper scan mode, pipe reader in the app | Not built, needs approval |
-| Scan card, map and Cancel button | Not built |
-| Live test | Not done. Needs consent at the Windows prompt |
+| Helper scan mode, pipe reader in the app | Done |
+| Scan card, map and Stop button | Done |
+| Live test | **Not done.** Needs consent at the Windows prompt |
 
-## Tests planned for the next step
+## Test results
 
-- Helper arguments: every form other than the two exact ones is refused.
-- Writing through the scan's handle is refused by Windows, tried on a disposable virtual disk, never on a real one.
-- Cancel, app closed during a scan, helper killed, disk unplugged, and a read that never returns.
-- Live: a quick scan of the USB stick, then of the SATA SSD.
+The real launcher and the real helper code were run against each other with AddressSanitizer and UndefinedBehaviorSanitizer. A file stood in for the disk, its identity queries were invented, and neither administrator rights nor the consent prompt was involved. No memory errors were reported.
 
-## Decisions needed
+| Case | Result |
+|---|---|
+| Full scan of 700 MiB and 512 bytes | 701 records that cover every byte once |
+| Writing through the scan's handle | Refused by Windows (error 5) |
+| One unreadable block | Recorded, and the scan went on |
+| Cancel | The helper ended within 31 ms |
+| Helper killed during a scan | Reported, with the records received so far |
+| Helper that never connects | Reported |
+| Helper silent during a scan | The app gave up 30 s after the last record in three timed runs. One earlier run took 100 s in total; the cause was not found and it did not recur |
+| Read that cannot be cancelled | Recorded as unanswered after 15 s, and the helper ended |
+| Health reading through the same launcher | Still answers. Its disk part was not exercised here |
+| 125 launches, scans and failures mixed | Handles went from 322 to 323 and stayed there |
 
-1. **Approve the helper's scan mode** described above.
-2. Stop after how many problem blocks? Recommended: 100, or 3 unanswered in a row.
-3. May the Windows disk be scanned? Recommended: yes, because reading is safe, with a note that the computer may feel slow.
+The real helper refused four malformed command lines, and ended without opening a disk when no pipe was waiting. Blood tests cover arguments, headers, records, limits, the worker and the wording.
+
+## Still open
+
+1. Live scans with consent: first the USB stick, then a healthy disk.
+2. A live health reading, because the launcher code it shares was reorganised.
+3. Unplugging a disk during a scan, and a disk with real errors.
+4. The computer may go to sleep during a long full scan. Nothing prevents that yet.

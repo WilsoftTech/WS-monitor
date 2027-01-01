@@ -1,0 +1,126 @@
+namespace wilsoft_monitor
+
+// The surface scan card on a disk's details page.
+
+/// Reads slower than this get their own colour. It is a shade on the map, not a judgement.
+pub const SCAN_SLOW_MICROS: u32 = 500_000
+priv const MAP_COLUMNS: u64 = 64
+priv const MAP_ROW_HEIGHT: f32 = 12.0
+
+@derive(Copy, Eq)
+pub enum CellKind {
+    NotRead
+    Read
+    Slow
+    Problem
+}
+
+/// The worst thing that happened in a square decides its colour.
+pub fn cell_kind(c: wilsoft_storage.ScanCell) -> CellKind {
+    if c.unreadable + c.no_answer > 0 { .Problem } else if c.read == 0 { .NotRead } else if c.slowest_micros > SCAN_SLOW_MICROS { .Slow } else { .Read }
+}
+
+priv fn cell_color(p: Palette, k: CellKind) -> ui.Color {
+    match k {
+        CellKind.NotRead => p.border
+        CellKind.Read => p.success
+        CellKind.Slow => p.warning
+        CellKind.Problem => p.critical
+    }
+}
+
+/// Why there is no map, in words that never blame the disk.
+pub fn scan_problem(r: ScanReport) -> Option<str> {
+    match r {
+        ScanReport.Map { .. } => .None
+        ScanReport.CancelledEarly => .Some("Stopped before the first block.")
+        ScanReport.NotStarted { why } => .Some(elevation_failure_label(why))
+        ScanReport.NotScanned { start } => match start {
+            wilsoft_storage.ScanStart.Refused { win32 } => .Some("Windows refused access to this disk (error $win32). This says nothing about the disk's condition.")
+            wilsoft_storage.ScanStart.OtherDisk => .Some("The disk changed before the scan began, so nothing was scanned. Try again.")
+            wilsoft_storage.ScanStart.Ready { .. } | wilsoft_storage.ScanStart.BadReply => .Some("The helper's answer was damaged and was discarded.")
+        }
+    }
+}
+
+/// The disk that Windows runs from, going by the usual drive letter.
+priv fn holds_windows(inv: wilsoft_storage.StorageInventory, d: wilsoft_storage.PhysicalDisk) -> bool { wilsoft_storage.disk_mounts(inv, d).contains("C:\\") }
+
+priv fn disk_level(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> wilsoft_storage.DiskHealth {
+    if d.nvme is .Some(r) { return wilsoft_storage.judge_nvme(r).level }
+    if s.smart_answer(d.id.path) is .Some(a) && a.result is .Answer { outcome } && outcome is .Read { report } { return wilsoft_storage.judge_smart(report).level }
+    .Unknown
+}
+
+priv fn scan_map(p: Palette, mut v: ui.View<AppMsg>, cells: Vec<wilsoft_storage.ScanCell>, width: f32) {
+    // One canvas for each row, because a canvas holds a limited number of strokes.
+    let step = width / MAP_COLUMNS.to_f32()
+    let rows = (cells.len() + MAP_COLUMNS - 1) / MAP_COLUMNS
+    for row in 0..rows {
+        let from = row * MAP_COLUMNS
+        let to = std.num.min(from + MAP_COLUMNS, cells.len())
+        v.canvas_static("map_$row", ui.Size { w: width, h: MAP_ROW_HEIGHT }) { mut c =>
+            for i in from..to {
+                let x = step * (i - from).to_f32()
+                let st = ui.canvas.StrokeStyle { width: MAP_ROW_HEIGHT - 2.0, ..ui.canvas.StrokeStyle.plain(cell_color(p, cell_kind(cells[i]))) }
+                c.line(ui.canvas.Pt.new(x + 0.5, MAP_ROW_HEIGHT / 2.0), ui.canvas.Pt.new(x + step - 1.0, MAP_ROW_HEIGHT / 2.0), st)
+            }
+        }
+    }
+}
+
+priv fn map_legend(p: Palette, mut v: ui.View<AppMsg>) {
+    let txt = v.style(style_mono(10.0, p.muted))
+    let kinds: [(CellKind, str); 4] = [(CellKind.Read, "Read"), (CellKind.Slow, "Took over 0.5 s"), (CellKind.Problem, "Problem"), (CellKind.NotRead, "Not read")]
+    v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 18.0 }) { mut v =>
+        for i in 0..4u64 {
+            let dot = v.style(ui.Style.plain().with_bg(cell_color(p, kinds[i].0)).with_radius(2.0))
+            v.row("item_$i", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 } })
+                v.text("label", kinds[i].1, txt)
+            }
+        }
+    }
+}
+
+priv fn draw_scan_state(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_storage.ScanState, width: f32) {
+    let bad = state.unreadable + state.no_answer
+    note(p, mut v, "result", wilsoft_storage.scan_result_label(state))
+    if bad > 0 { note(p, mut v, "link", "Errors can also come from the cable, the port or a USB enclosure.") }
+    kv_row(p, mut v, "done", "Progress", "${state.percent()}%, ${plain_number(state.done)} of ${plain_number(state.plan.count)} blocks")
+    kv_row(p, mut v, "bytes", "Data read", format_bytes_iec(state.bytes_read))
+    kv_row(p, mut v, "slowest", "Slowest block", "${state.slowest_micros / 1000} ms")
+    scan_map(p, mut v, state.cells, width)
+    map_legend(p, mut v)
+}
+
+pub fn draw_scan(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.StorageInventory, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
+    card(p, mut v, "scan", "SURFACE SCAN") { mut v =>
+        if !wilsoft_storage.scan_can_be_asked(d) {
+            note(p, mut v, "cannot", "This device did not report its size and identity, so it cannot be scanned.")
+            return
+        }
+        let running = s.storage.scanning()
+        let mine = s.storage.scan_of(d)
+        if mine is .Some(view) {
+            if view.report is .Some(r) {
+                if scan_problem(r) is .Some(text) { note(p, mut v, "problem", text) }
+                if r is .Map { state } { draw_scan_state(p, mut v, state, l.width - CARD_PAD * 2.0 - 2.0) }
+            } else {
+                note(p, mut v, "waiting", "Waiting for permission and for the disk to answer.")
+            }
+            if running {
+                action_button(p, mut v, "cancel", "Stop scan", "The disk is left as it is", true, .CancelScan)
+                return
+            }
+        } else if running {
+            note(p, mut v, "other", "Another disk is being scanned.")
+        }
+        if wilsoft_storage.scan_warning(disk_level(s.storage, d)) is .Some(text) { note(p, mut v, "warning", text) }
+        let free = !running && s.storage.smart_busy is .None
+        action_button(p, mut v, "quick", "Quick scan", "Reads 4,096 samples across the disk", free, .StartScan { path: d.id.path.clone(), mode: .Quick })
+        action_button(p, mut v, "full", "Full scan", "Reads every block. Can take hours", free, .StartScan { path: d.id.path.clone(), mode: .Full })
+        note(p, mut v, "consent", "Windows will ask for administrator permission. The scan only reads, and discards what it reads.")
+        if holds_windows(inv, d) { note(p, mut v, "windows", "Windows runs from this disk, so the computer may feel slow during a scan.") }
+    }
+}

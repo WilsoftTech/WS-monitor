@@ -1,8 +1,10 @@
-// Starts the elevated helper and receives its one reply (C23). Runs without administrator rights.
+// Starts the elevated helper and receives its one reply, or the stream of a surface scan (C23). Runs without administrator rights.
 //
 // - The pipe accepts one local connection, from an administrator process only, and the sender must be
 //   the process started here.
-// - The helper is found beside this program by full path. Nothing from the caller reaches its command line except a disk number.
+// - The helper is found beside this program by full path. Nothing from the caller reaches its command line except a disk number
+//   and whether a scan is quick or full.
+// - Closing the pipe is the only signal to a running scan. Nothing is ever sent to the helper.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -44,8 +46,8 @@ static int finish(HANDLE pipe, OVERLAPPED *o, HANDLE process, ULONGLONG deadline
     return 0;
 }
 
-static int receive(HANDLE pipe, HANDLE event, HANDLE process, uint8_t *out, DWORD size, uint32_t *stage, uint32_t *error) {
-    ULONGLONG deadline = GetTickCount64() + WSE_WAIT_MS;
+// Waits for the started helper to connect, and refuses anyone else.
+static int accept_helper(HANDLE pipe, HANDLE event, HANDLE process, ULONGLONG deadline, uint32_t *stage, uint32_t *error) {
     OVERLAPPED o = { .hEvent = event };
     DWORD got = 0;
     if (!ConnectNamedPipe(pipe, &o)) {
@@ -55,6 +57,14 @@ static int receive(HANDLE pipe, HANDLE event, HANDLE process, uint8_t *out, DWOR
     }
     ULONG client = 0;
     if (!GetNamedPipeClientProcessId(pipe, &client) || client == 0 || client != GetProcessId(process)) { *stage = WSE_WRONG_PROCESS; return 0; }
+    return 1;
+}
+
+static int receive(HANDLE pipe, HANDLE event, HANDLE process, uint8_t *out, DWORD size, uint32_t *stage, uint32_t *error) {
+    ULONGLONG deadline = GetTickCount64() + WSE_WAIT_MS;
+    if (!accept_helper(pipe, event, process, deadline, stage, error)) return 0;
+    OVERLAPPED o;
+    DWORD got = 0;
     for (DWORD at = 0; at < size; at += got) {
         o = (OVERLAPPED){ .hEvent = event };
         ResetEvent(event);
@@ -77,18 +87,40 @@ static int helper_path(wchar_t path[WSE_PATH]) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// Blocks while Windows asks for consent and the disk answers. Never call it from the window's thread.
-int32_t wse_read(uint32_t disk, uint8_t *out, size_t size, uint32_t *stage, uint32_t *error) {
+// One running helper. `o`, `event` and `buf` belong to Windows while `pending` is set.
+typedef struct {
+    HANDLE pipe, event, process;
+    OVERLAPPED o;
+    ULONGLONG deadline;
+    int pending;
+    uint8_t buf[4096];
+} Helper;
+
+static void close_helper(Helper *h) {
+    if (h->pending) {
+        DWORD got = 0;
+        CancelIoEx(h->pipe, &h->o);
+        GetOverlappedResult(h->pipe, &h->o, &got, TRUE);
+        h->pending = 0;
+    }
+    if (h->process) CloseHandle(h->process);
+    if (h->event) CloseHandle(h->event);
+    if (h->pipe) CloseHandle(h->pipe);
+    h->process = h->event = h->pipe = NULL;
+}
+
+// Creates the pipe and starts the helper, which blocks while Windows asks for consent. `scan` is NULL for a health reading.
+static int start_helper(Helper *h, uint32_t disk, const wchar_t *scan, uint32_t *stage, uint32_t *error) {
     *stage = WSE_SETUP;
     *error = 0;
-    memset(out, 0, size);
+    memset(h, 0, sizeof(*h));
     wchar_t path[WSE_PATH], pipe_name[80], args[80];
     uint64_t id[2];
-    if (size == 0 || size > 65536) { *error = ERROR_INVALID_PARAMETER; return 0; }
     if (!helper_path(path)) { *stage = WSE_MISSING; return 0; }
     if (BCryptGenRandom(NULL, (PUCHAR)id, sizeof(id), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) { *error = ERROR_GEN_FAILURE; return 0; }
     swprintf(pipe_name, 80, L"\\\\.\\pipe\\wilsoft-storage-%016llx%016llx", (unsigned long long)id[0], (unsigned long long)id[1]);
-    swprintf(args, 80, L"1 %u %016llx%016llx", disk, (unsigned long long)id[0], (unsigned long long)id[1]);
+    if (scan) swprintf(args, 80, L"2 %u %016llx%016llx %ls", disk, (unsigned long long)id[0], (unsigned long long)id[1], scan);
+    else swprintf(args, 80, L"1 %u %016llx%016llx", disk, (unsigned long long)id[0], (unsigned long long)id[1]);
 
     // Only administrators may connect, so ordinary programs of the same user cannot. 0x120196 is generic write
     // plus FILE_READ_ATTRIBUTES, which CreateFile always asks for as well.
@@ -99,8 +131,9 @@ int32_t wse_read(uint32_t disk, uint8_t *out, size_t size, uint32_t *stage, uint
     if (pipe == INVALID_HANDLE_VALUE) *error = GetLastError();
     LocalFree(sa.lpSecurityDescriptor);
     if (pipe == INVALID_HANDLE_VALUE) return 0;
-    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!event) { *error = GetLastError(); CloseHandle(pipe); return 0; }
+    h->pipe = pipe;
+    h->event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!h->event) { *error = GetLastError(); close_helper(h); return 0; }
 
     // Consent appears in front only when it belongs to the window the user is working in.
     HWND front = GetForegroundWindow();
@@ -112,17 +145,85 @@ int32_t wse_read(uint32_t disk, uint8_t *out, size_t size, uint32_t *stage, uint
     BOOL started = ShellExecuteExW(&run);
     DWORD start_error = started ? 0 : GetLastError();
     if (SUCCEEDED(com)) CoUninitialize();
-
-    int32_t ok = 0;
     if (!started || !run.hProcess) {
         *stage = start_error == ERROR_CANCELLED ? WSE_DECLINED : WSE_NOT_STARTED;
         *error = start_error;
-    } else {
-        ok = receive(pipe, event, run.hProcess, out, (DWORD)size, stage, error);
-        if (ok) *stage = WSE_OK; else memset(out, 0, size);
+        close_helper(h);
+        return 0;
     }
-    if (run.hProcess) CloseHandle(run.hProcess);
-    CloseHandle(event);
-    CloseHandle(pipe);
+    h->process = run.hProcess;
+    return 1;
+}
+
+// Blocks while Windows asks for consent and the disk answers. Never call it from the window's thread.
+int32_t wse_read(uint32_t disk, uint8_t *out, size_t size, uint32_t *stage, uint32_t *error) {
+    memset(out, 0, size);
+    if (size == 0 || size > 65536) { *stage = WSE_SETUP; *error = ERROR_INVALID_PARAMETER; return 0; }
+    Helper h;
+    if (!start_helper(&h, disk, NULL, stage, error)) return 0;
+    int32_t ok = receive(h.pipe, h.event, h.process, out, (DWORD)size, stage, error);
+    if (ok) *stage = WSE_OK; else memset(out, 0, size);
+    close_helper(&h);
     return ok;
+}
+
+// ---- Surface scan ----
+// Starts a scan and waits for the helper to connect. Returns 0 on failure, otherwise a value for the two calls
+// below, which must come from one thread at a time and end with wse_scan_close.
+uint64_t wse_scan_open(uint32_t disk, uint32_t full, uint32_t *stage, uint32_t *error) {
+    Helper *h = HeapAlloc(GetProcessHeap(), 0, sizeof(*h));
+    if (!h) { *stage = WSE_SETUP; *error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    if (start_helper(h, disk, full ? L"full" : L"quick", stage, error)) {
+        if (accept_helper(h->pipe, h->event, h->process, GetTickCount64() + WSE_WAIT_MS, stage, error)) {
+            h->deadline = GetTickCount64() + WSE_WAIT_MS;
+            *stage = WSE_OK;
+            return (uint64_t)(uintptr_t)h;
+        }
+        close_helper(h);
+    }
+    HeapFree(GetProcessHeap(), 0, h);
+    return 0;
+}
+
+// Returns 1 with `got` bytes, 2 when nothing arrived within a moment, or 0 when nothing more will come.
+int32_t wse_scan_read(uint64_t scan, uint8_t *out, size_t size, uint32_t *got, uint32_t *stage, uint32_t *error) {
+    Helper *h = (Helper *)(uintptr_t)scan;
+    *got = *error = 0;
+    *stage = WSE_SETUP;
+    if (!h || size < sizeof(h->buf)) { *error = ERROR_INVALID_PARAMETER; return 0; }
+    DWORD n = 0, e = 0;
+    if (!h->pending) {
+        h->o = (OVERLAPPED){ .hEvent = h->event };
+        ResetEvent(h->event);
+        h->pending = 1;
+        if (!ReadFile(h->pipe, h->buf, sizeof(h->buf), NULL, &h->o) && (e = GetLastError()) != ERROR_IO_PENDING) h->pending = 0;
+    }
+    if (h->pending) {
+        if (WaitForSingleObject(h->event, 200) != WAIT_OBJECT_0) {
+            if (GetTickCount64() < h->deadline) return 2;
+            *stage = WSE_TIMEOUT;
+            return 0;
+        }
+        h->pending = 0;
+        e = GetOverlappedResult(h->pipe, &h->o, &n, FALSE) ? 0 : GetLastError();
+    }
+    if (e == 0 && n > 0) {
+        memcpy(out, h->buf, n);
+        *got = n;
+        h->deadline = GetTickCount64() + WSE_WAIT_MS;
+        *stage = WSE_OK;
+        return 1;
+    }
+    DWORD code = e;
+    if (WaitForSingleObject(h->process, 1000) == WAIT_OBJECT_0) GetExitCodeProcess(h->process, &code);
+    *stage = WSE_NO_REPLY;
+    *error = code;
+    return 0;
+}
+
+void wse_scan_close(uint64_t scan) {
+    Helper *h = (Helper *)(uintptr_t)scan;
+    if (!h) return;
+    close_helper(h);
+    HeapFree(GetProcessHeap(), 0, h);
 }

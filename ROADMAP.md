@@ -36,7 +36,7 @@ A separate track with phases S01 to S09. Each needs explicit approval. See `docs
 | S01 | Research, safety model, parsers, read-only probe |
 | S02 | Discovery, device events, storage overview |
 | S03 | Health diagnostics. Closed for development use. The elevated helper must be signed and installed before release; open items are in `docs/storage-phase-s03-report.md` |
-| S04 | Read-only surface scan. Calculation core done. Reading a disk needs a change to the elevated helper, awaiting approval; see `docs/storage-scan-design.md` |
+| S04 | Read-only surface scan. Built; live tests on real disks are still open. See `docs/storage-scan-design.md` |
 | S05 | Capacity and integrity verification |
 | S06 | Performance benchmark |
 | S07 | Filesystem checks, history, alerts, reports |

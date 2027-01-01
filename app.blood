@@ -15,6 +15,9 @@ pub enum AppMsg {
     ShowSerials { pub on: bool }
     /// Asks Windows for consent, then reads one disk with the elevated helper.
     ReadSmart { pub path: str }
+    /// Asks Windows for consent, then scans one disk with the elevated helper.
+    StartScan { pub path: str, pub mode: wilsoft_storage.ScanMode }
+    CancelScan
     Quit
 }
 
@@ -187,7 +190,7 @@ pub fn app_update(mut state: AppState, move msg: AppMsg) {
             state.storage.show_serials = false
         }
         AppMsg.ShowSerials { on } => state.storage.show_serials = on
-        AppMsg.Tick | AppMsg.ManualRefresh | AppMsg.ReadSmart { .. } | AppMsg.Quit => {}
+        AppMsg.Tick | AppMsg.ManualRefresh | AppMsg.ReadSmart { .. } | AppMsg.StartScan { .. } | AppMsg.CancelScan | AppMsg.Quit => {}
     }
 }
 
@@ -220,7 +223,7 @@ priv fn register_fonts(mut runner: ui.app.Runner<ui.app.Main, AppMsg>) needs { u
     for face in [ui.FACE_MONO, ui.FACE_TABULAR_MONO] { runner.font(face, "JetBrains Mono, Consolas", 0u8) }
 }
 
-priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, disks: std.sync.Channel<StorageUpdate>, disk_ctl: StorageControl, asks: std.sync.Channel<SmartRequest>, answers: std.sync.Channel<SmartAnswer>, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, disks: std.sync.Channel<StorageUpdate>, disk_ctl: StorageControl, asks: std.sync.Channel<SmartRequest>, answers: std.sync.Channel<SmartAnswer>, scans: ScanLink, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let runner: ui.app.Runner<ui.app.Main, AppMsg> = ui.app.Runner.open()
     defer runner.close()
     register_fonts(mut runner)
@@ -232,6 +235,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
                     while disks.try_recv() is .Ok(update) { s.storage.ingest(move update) }
                     while answers.try_recv() is .Ok(answer) { s.storage.finish_smart(move answer) }
+                    while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(move update) }
                     disk_ctl.set_viewing(s.active_nav == NavSection.Storage)
                     if s.storage.drives_changed(s.telemetry.volumes) { disk_ctl.request_refresh() }
                     s.now_ns = std.perf.now_ns()
@@ -246,6 +250,13 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                         if asks.try_send(request).is_err() { s.storage.smart_busy = .None }
                     }
                 }
+                AppMsg.StartScan { path, mode } => {
+                    if s.storage.begin_scan(path, mode) is .Some(request) {
+                        scans.ctl.allow()
+                        if scans.asks.try_send(request).is_err() { s.storage.scan = .None }
+                    }
+                }
+                AppMsg.CancelScan => scans.ctl.cancel()
                 AppMsg.Quit => quit_now = true
                 AppMsg.Change { settings } => {
                     app_change_settings(mut s, settings)
@@ -263,7 +274,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
 
 /// Runs the window on this thread and every collector on one background task.
 /// `page` and `profile` override the saved start page for visual checks and profiling.
-pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: ProfileMode) -> u8 needs { SystemProbe, TelemetryProbe, wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, ElevatedReader, ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: ProfileMode) -> u8 needs { SystemProbe, TelemetryProbe, wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, ElevatedReader, ElevatedScanner, ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
     let dir = settings_dir()
     let (settings, status) = load_settings(dir)
     let state = app_state_with(cfg, settings, status, env_overrides())
@@ -275,17 +286,21 @@ pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: Pr
     let disk_ctl = StorageControl.new()
     let asks: std.sync.Channel<SmartRequest> = std.sync.Channel.new(1)
     let answers: std.sync.Channel<SmartAnswer> = std.sync.Channel.new(1)
+    let scans = ScanLink.new()
     let code: u8 = if profile == ProfileMode.Minimal || profile == ProfileMode.Static {
-        window_loop(mut state, ch, ctl, disks, disk_ctl, asks, answers, dir)
+        window_loop(mut state, ch, ctl, disks, disk_ctl, asks, answers, scans, dir)
     } else {
         scope {
             let worker = fork { run_sampler(ch, ctl) }
             let scout = fork { run_storage_worker(disks, disk_ctl, HEALTH_INTERVAL_NS, asks, answers) }
-            let result = window_loop(mut state, ch, ctl, disks, disk_ctl, asks, answers, dir)
+            let surveyor = fork { run_scan_worker(scans) }
+            let result = window_loop(mut state, ch, ctl, disks, disk_ctl, asks, answers, scans, dir)
             ctl.request_stop()
             disk_ctl.request_stop()
+            scans.ctl.request_stop()
             std.tasks.Task.join_ok(move worker)
             std.tasks.Task.join_ok(move scout)
+            std.tasks.Task.join_ok(move surveyor)
             result
         }
     }
@@ -293,6 +308,7 @@ pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: Pr
     std.sync.Channel.release(move disks)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move answers)
+    ScanLink.release(move scans)
     code
 }
 

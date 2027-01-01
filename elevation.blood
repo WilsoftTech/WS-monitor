@@ -5,6 +5,9 @@ namespace wilsoft_monitor
 /// Thread-safe: each call uses its own pipe and keeps no state.
 pub shareable extern service ElevationNative {
     fn read(disk: u32, mut out: [u8], mut stage: u32, mut error: u32) -> i32 = "wse_read"
+    fn scan_open(disk: u32, full: u32, mut stage: u32, mut error: u32) -> u64 = "wse_scan_open"
+    fn scan_read(scan: u64, mut out: [u8], mut got: u32, mut stage: u32, mut error: u32) -> i32 = "wse_scan_read"
+    fn scan_close(scan: u64) = "wse_scan_close"
 }
 
 @derive(Copy, Eq)

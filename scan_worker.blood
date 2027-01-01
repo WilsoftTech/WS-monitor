@@ -1,0 +1,213 @@
+namespace wilsoft_monitor
+
+// Runs a surface scan through the elevated helper, on its own task: a scan can last for hours, and
+// neither the window nor the device checks may wait for it. See docs/storage-scan-design.md.
+
+priv const SCAN_POLL_MS: i64 = 100
+/// How often the page gets a new map while a scan runs.
+priv const SCAN_REPORT_NS: u64 = 250_000_000
+/// At least as large as the buffer in elevation_native.c.
+pub const SCAN_CHUNK_BYTES: u64 = 4096
+
+/// One elevated scan at a time. `open` blocks while Windows asks for consent.
+pub shareable service ElevatedScanner {
+    fn open(disk: u32, full: bool) -> u64 fails { ElevationError }
+    /// Bytes now in `out`. Zero means that nothing has arrived yet.
+    fn read(scan: u64, mut out: Vec<u8>) -> u64 fails { ElevationError }
+    /// Ends the scan. The helper stops at its next block.
+    fn close(scan: u64)
+}
+
+pub layer WindowsElevatedScanner: ElevatedScanner needs { ElevationNative } {
+    fn open(disk: u32, full: bool) -> u64 fails { ElevationError } {
+        let stage: u32 = 0
+        let error: u32 = 0
+        let scan = ElevationNative.scan_open(disk, if full { 1 } else { 0 }, mut stage, mut error)
+        if scan == 0 { fail ElevationError { why: elevation_failure(stage, error) } }
+        scan
+    }
+    fn read(scan: u64, mut out: Vec<u8>) -> u64 fails { ElevationError } {
+        let got: u32 = 0
+        let stage: u32 = 0
+        let error: u32 = 0
+        let size = out.len()
+        if ElevationNative.scan_read(scan, mut out.items.slice_mut(0, size), mut got, mut stage, mut error) == 0 {
+            fail ElevationError { why: elevation_failure(stage, error) }
+        }
+        got.to_u64()
+    }
+    fn close(scan: u64) { ElevationNative.scan_close(scan) }
+}
+
+/// `fingerprint` contains the serial number: never display it.
+pub struct ScanRequest {
+    pub path: str
+    pub fingerprint: str
+    pub disk: u32
+    pub mode: wilsoft_storage.ScanMode
+}
+
+pub enum ScanReport {
+    /// A picture of a running or ended scan.
+    Map { state: wilsoft_storage.ScanState }
+    /// The helper did not start or did not connect.
+    NotStarted { why: ElevationFailure }
+    /// The helper ran but the disk could not be scanned. Never `Ready`.
+    NotScanned { start: wilsoft_storage.ScanStart }
+    /// Cancelled before the first block.
+    CancelledEarly
+}
+
+pub struct ScanControl {
+    priv stop: std.sync.Atomic<u32>
+    priv cancelled: std.sync.Atomic<u32>
+}
+
+pub fn ScanControl.request_stop(c: ScanControl) { c.stop.store(1, std.sync.Ordering.Release) }
+
+pub fn ScanControl.cancel(c: ScanControl) { c.cancelled.store(1, std.sync.Ordering.Release) }
+
+/// Forgets an earlier cancellation. Call it before sending a request.
+pub fn ScanControl.allow(c: ScanControl) { c.cancelled.store(0, std.sync.Ordering.Release) }
+
+priv fn ScanControl.stopping(c: ScanControl) -> bool { c.stop.load(std.sync.Ordering.Acquire) != 0 }
+
+priv fn ScanControl.unwanted(c: ScanControl) -> bool { c.stopping() || c.cancelled.load(std.sync.Ordering.Acquire) != 0 }
+
+/// What the window and the scan task share.
+pub struct ScanLink {
+    pub asks: std.sync.Channel<ScanRequest>
+    pub updates: std.sync.Channel<ScanReport>
+    pub ctl: ScanControl
+}
+
+pub fn ScanLink.new() -> ScanLink {
+    ScanLink { asks: std.sync.Channel.new(1), updates: std.sync.Channel.new(2), ctl: ScanControl { stop: std.sync.Atomic.new(0u32), cancelled: std.sync.Atomic.new(0u32) } }
+}
+
+pub fn ScanLink.release(move l: ScanLink) {
+    let ScanLink { asks, updates, ctl: _ } = move l
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move updates)
+}
+
+pub fn run_scan_worker(l: ScanLink) needs { ElevatedScanner, std.tasks.Tasks } {
+    while !l.ctl.stopping() {
+        if l.asks.try_recv() is .Ok(request) {
+            let last = run_scan(request, l)
+            // Unlike a picture on the way, the last one must arrive: the page would show a running scan for ever.
+            while !l.ctl.stopping() && l.updates.try_send(last.clone()).is_err() {
+                std.tasks.sleep(std.time.millis(SCAN_POLL_MS)) catch { std.tasks.Cancelled { .. } => return }
+            }
+        }
+        std.tasks.sleep(std.time.millis(SCAN_POLL_MS)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+/// Runs one scan to its end and returns the last report.
+pub fn run_scan(r: ScanRequest, l: ScanLink) -> ScanReport needs { ElevatedScanner } {
+    let opened = try ElevatedScanner.open(r.disk, r.mode == wilsoft_storage.ScanMode.Full)
+    match opened {
+        .Err(e) => .NotStarted { why: e.why }
+        .Ok(scan) => {
+            let last = follow_scan(scan, r, l)
+            ElevatedScanner.close(scan)
+            last
+        }
+    }
+}
+
+priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs { ElevatedScanner } {
+    let chunk: Vec<u8> = Vec.filled(SCAN_CHUNK_BYTES, 0)
+    // Bytes that do not yet make up a whole header or record.
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    let state: Option<wilsoft_storage.ScanState> = .None
+    let told_ns: u64 = 0
+    loop {
+        if l.ctl.unwanted() {
+            let .Some(s) = state else { return .CancelledEarly }
+            s.end(.Cancelled)
+            return .Map { state: s }
+        }
+        let got: u64 = match try ElevatedScanner.read(scan, mut chunk) {
+            .Ok(n) => n
+            .Err(e) => {
+                let .Some(s) = state else { return .NotStarted { why: e.why } }
+                s.end(.Lost)
+                return .Map { state: s }
+            }
+        }
+        rest.push_bytes(chunk.view_of()[0..std.num.min(got, chunk.len())])
+        let at: u64 = 0
+        if state is .None && rest.len() >= wilsoft_storage.SCAN_HEADER_BYTES {
+            at = wilsoft_storage.SCAN_HEADER_BYTES
+            match wilsoft_storage.read_scan_header(rest.view_of()[0..at], r.disk, r.mode, r.fingerprint) {
+                wilsoft_storage.ScanStart.Ready { plan } => state = .Some(wilsoft_storage.ScanState.new(plan))
+                other => return .NotScanned { start: other }
+            }
+        }
+        if state is .Some(now) {
+            let s = now.clone()
+            while rest.len() - at >= wilsoft_storage.SCAN_RECORD_BYTES && s.stop == wilsoft_storage.ScanStop.Running {
+                let record = try wilsoft_storage.parse_scan_record(rest.view_of()[at..at + wilsoft_storage.SCAN_RECORD_BYTES])
+                if record is .Ok(x) { s.add(x) } else { s.end(.BadRecord) }
+                at += wilsoft_storage.SCAN_RECORD_BYTES
+            }
+            if s.stop != wilsoft_storage.ScanStop.Running { return .Map { state: s } }
+            let now_ns = std.perf.now_ns()
+            if now_ns - told_ns >= SCAN_REPORT_NS {
+                told_ns = now_ns
+                // A picture that does not fit in the queue is replaced by the next one.
+                let _ = l.updates.try_send(.Map { state: s.clone() }).is_ok()
+            }
+            state = .Some(s)
+        }
+        if at > 0 { rest = std.bytes.Bytes.from_vec(rest.view_of()[at..rest.len()].to_vec()) }
+    }
+}
+
+/// The scan shown on a disk's page. `fingerprint` contains the serial number: never display it.
+pub struct ScanView {
+    pub path: str
+    pub fingerprint: str
+    pub mode: wilsoft_storage.ScanMode
+    /// `.None` until the helper answers.
+    pub report: Option<ScanReport>
+}
+
+pub fn scan_report_ended(r: ScanReport) -> bool {
+    match r {
+        ScanReport.Map { state } => state.stop != wilsoft_storage.ScanStop.Running
+        ScanReport.NotStarted { .. } | ScanReport.NotScanned { .. } | ScanReport.CancelledEarly => true
+    }
+}
+
+pub fn StorageState.scanning(s: StorageState) -> bool {
+    let .Some(view) = s.scan else { return false }
+    let .Some(r) = view.report else { return true }
+    !scan_report_ended(r)
+}
+
+/// Prepares a scan of a disk on the page, or `.None` when it cannot be scanned or the helper is busy.
+pub fn StorageState.begin_scan(mut s: StorageState, path: str, mode: wilsoft_storage.ScanMode) -> Option<ScanRequest> {
+    if s.smart_busy is .Some(_) || s.scanning() { return .None }
+    let .Some(inv) = s.inventory else { return .None }
+    let .Some(i) = find_disk(inv, path) else { return .None }
+    let d = inv.disks[i]
+    if !wilsoft_storage.scan_can_be_asked(d) { return .None }
+    let .Some(number) = d.number else { return .None }
+    let request = ScanRequest { path: path.clone(), fingerprint: d.id.fingerprint.clone(), disk: number, mode: mode }
+    s.scan = .Some(ScanView { path: path.clone(), fingerprint: d.id.fingerprint.clone(), mode: mode, report: .None })
+    .Some(request)
+}
+
+pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport) {
+    let .Some(view) = s.scan else { return }
+    s.scan = .Some(ScanView { path: view.path.clone(), fingerprint: view.fingerprint.clone(), mode: view.mode, report: .Some(r) })
+}
+
+/// The scan of this disk. A replacement in the same place does not inherit it.
+pub fn StorageState.scan_of(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> Option<ScanView> {
+    let .Some(view) = s.scan else { return .None }
+    if view.path == d.id.path && view.fingerprint == d.id.fingerprint { .Some(view.clone()) } else { .None }
+}
