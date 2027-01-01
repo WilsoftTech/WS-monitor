@@ -16,7 +16,7 @@ Only tested devices have results. "Not tested" makes no prediction.
 
 Model, size, sector sizes, media type, bus and all four partitions matched the Windows `Get-PhysicalDisk` and `Get-Partition` output. Namespace size × sector size equals the Windows capacity exactly.
 
-Health values were not compared with another tool. CrystalDiskInfo and smartctl are not installed, and Windows returned no reliability counters to a standard user.
+Health values matched smartctl 7.5; see `storage-health-methodology.md`.
 
 | | USB flash drive |
 |---|---|
@@ -35,7 +35,9 @@ A flash drive has no separate bridge. Here the status only means that the device
 | Identity, capacity, sectors, partitions, media type | Supported |
 | Temperature | Bridge restricted (error 1117) |
 | Failure prediction, ATA S.M.A.R.T., NVMe health | Bridge restricted (error 1) |
-| ATA S.M.A.R.T. as administrator | Answered a one-off test using SCSI/ATA Translation |
+| ATA S.M.A.R.T. as administrator | Supported through the elevated helper. Matches smartctl 7.5 |
+
+The firmware shown above and in the app (0157) comes from the enclosure. The drive itself reports H221215a.
 
 ## Not tested
 

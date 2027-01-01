@@ -123,7 +123,8 @@ The last row matters today: builds are unsigned and sit in a folder the user can
 - The Blood tests cover arguments, replies, identity, rules and messages.
 - The launcher was run with AddressSanitizer against the real helper without elevation, a missing helper, a crash, a hang, a wrong process and a short reply. Each gave its own result, without memory errors or growing handle counts.
 - Live, with consent: the SATA SSD in the USB enclosure was read from the desktop app. The values match a separate decoding of an earlier reading.
-- Not done: comparison with smartctl, a declined prompt in the real app, a directly connected SATA disk, a second administrator's password, and a disk that reports a fault.
+- The readings match smartctl 7.5; see `storage-health-methodology.md`.
+- Not done: a declined prompt in the real app, a directly connected SATA disk, a second administrator's password, and a disk that reports a fault.
 
 ## Rejected alternatives
 

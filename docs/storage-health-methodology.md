@@ -70,4 +70,5 @@ With every device check (startup, device changes, Refresh), and every 60 seconds
 - Live checks on one NVMe SSD: the temperature agrees with a separate Windows query within 3 °C, and lifetime counters do not go backwards between two readings.
 - Windows also reports that SSD as healthy.
 - Warnings were tested with invented data only. No failing drive was available.
-- Values have not been compared with another tool such as smartctl.
+- NVMe values were compared with smartctl 7.5 in back-to-back readings. All 12 matched: warning bits, temperature, spare and its limit, endurance, data read and written, power cycles, hours, unsafe shutdowns, media errors and error log entries.
+- SATA values from the desktop app were compared with smartctl 7.5 on a Verbatim Vi550 S3 in a USB enclosure. The overall result and the value, worst value and limit of all 16 attributes matched, apart from the temperature, which is a live reading (27 °C, then 29 °C). Twelve raw numbers were identical. The other four (12, 192, 194 and 234) changed as expected: the readings were minutes apart, and the disk was reconnected between them.
