@@ -48,6 +48,7 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | Opening a disk or volume for reading | Denied (error 5) |
 | `IOCTL_DISK_GET_LENGTH_INFO` | Denied (error 5) |
 | `SMART_GET_VERSION` | Denied (error 5) |
+| `IOCTL_SCSI_PASS_THROUGH` with fixed S.M.A.R.T. reads | Works as administrator through one USB enclosure. Not in the project |
 | `IOCTL_ATA_PASS_THROUGH` and its direct form, `SMART_RCV_DRIVE_DATA` | Defined as needing read and write access. Not attempted |
 
 ## Deliberately not used

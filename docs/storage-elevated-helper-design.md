@@ -30,7 +30,18 @@ An earlier document said that ATA S.M.A.R.T. needs administrator rights. That is
 
 A Verbatim Vi550 S3 SATA SSD was tested in a USB enclosure that uses Microsoft's USB Attached SCSI driver. Routes A and B were both refused (error 1). This says nothing about the disk, or about SATA disks connected directly.
 
-Route C is unlikely to work there either, because it belongs to the same family of calls. The usual way through a USB enclosure is SCSI/ATA Translation: an ATA command wrapped in a SCSI one. Windows requires read and write access for that, and so administrator rights. **For USB enclosures, the helper would therefore need two or three fixed SCSI commands instead of route C**, built in its own bridge and never taken from the caller. Whether this enclosure supports them is unknown until tried.
+Route C is unlikely to work there either, because it belongs to the same family of calls. The usual way through a USB enclosure is SCSI/ATA Translation: an ATA command wrapped in a SCSI one. Windows requires read and write access for that, and so administrator rights. **For USB enclosures, the helper would therefore need two or three fixed SCSI commands instead of route C**, built in its own bridge and never taken from the caller.
+
+**Tried, and it works on this enclosure.** A throwaway program, run as administrator with the user's consent, sent four fixed commands with ATA PASS-THROUGH (16), SCSI operation 85h:
+
+| Command | Result |
+|---|---|
+| IDENTIFY DEVICE | Answered. Model matches, S.M.A.R.T. supported and enabled |
+| SMART READ DATA (D0h) | Answered, checksum valid, 16 attributes |
+| SMART READ THRESHOLDS (D1h) | Answered, checksum valid |
+| SMART RETURN STATUS (DAh) | Answered. The drive reports no threshold exceeded |
+
+Without administrator rights, opening the disk for these commands failed (error 5). The disk stayed online afterwards. One enclosure was tested; others may refuse. The shorter 12-byte form (A1h) must not be used, because that code means "blank" on optical drives.
 
 ### Two cautions for route A
 
@@ -118,6 +129,6 @@ The last row matters today: builds are unsigned and sit in a folder the user can
 
 ## Decisions needed
 
-1. Decide whether disks in USB enclosures matter enough to build the helper.
+1. Approve building the helper for USB enclosures, with the four commands above as its complete list.
 2. Provide a directly connected SATA disk to settle routes A and B.
 3. Permit installing smartctl for the comparison.

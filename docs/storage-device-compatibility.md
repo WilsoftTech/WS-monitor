@@ -35,6 +35,7 @@ A flash drive has no separate bridge. Here the status only means that the device
 | Identity, capacity, sectors, partitions, media type | Supported |
 | Temperature | Bridge restricted (error 1117) |
 | Failure prediction, ATA S.M.A.R.T., NVMe health | Bridge restricted (error 1) |
+| ATA S.M.A.R.T. as administrator | Answered a one-off test using SCSI/ATA Translation |
 
 ## Not tested
 
