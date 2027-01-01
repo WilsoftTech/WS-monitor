@@ -40,11 +40,13 @@ priv fn storage_pass(watching: bool) -> StorageUpdate needs { wilsoft_storage.St
     StorageUpdate { watching: watching, timestamp_ns: now, latency_ns: now - start, result: result }
 }
 
-/// The last picture with fresh NVMe health, or `.None` when no disk offers it.
+/// The last picture with fresh NVMe health and power states, or `.None` when there are no disks.
 priv fn health_pass(watching: bool, inv: wilsoft_storage.StorageInventory) -> Option<StorageUpdate> needs { wilsoft_storage.StorageDevice } {
     let start = std.perf.now_ns()
     let next = inv.clone()
-    if !wilsoft_storage.refresh_nvme(mut next) { return .None }
+    let health = wilsoft_storage.refresh_nvme(mut next)
+    let power = wilsoft_storage.refresh_power(mut next)
+    if !health && !power { return .None }
     let now = std.perf.now_ns()
     .Some(StorageUpdate { watching: watching, timestamp_ns: now, latency_ns: now - start, result: .Ok(next) })
 }
@@ -144,6 +146,12 @@ pub fn StorageState.begin_smart(mut s: StorageState, path: str) -> Option<SmartR
 
 pub fn StorageState.finish_smart(mut s: StorageState, move a: SmartAnswer) {
     s.smart_busy = .None
+    // Reading may have woken the disk, so the earlier answer no longer holds.
+    if s.inventory is .Some(inv) && find_disk(inv, a.path) is .Some(i) {
+        let next = inv.clone()
+        next.disks[i].powered = .None
+        s.inventory = .Some(next)
+    }
     if s.inventory is .Some(inv) && !smart_answer_is_current(a, inv) { return }
     let kept: Vec<SmartAnswer> = []
     for old in s.smart { if old.path != a.path { kept.push(old.clone()) } }

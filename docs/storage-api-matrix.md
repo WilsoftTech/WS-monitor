@@ -25,6 +25,7 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | Device list | `SetupDiGetClassDevsW`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetailW` | Works |
 | Volume label, filesystem, mount paths | `GetVolumeNameForVolumeMountPointW`, `GetVolumePathNamesForVolumeNameW`, `GetVolumeInformationW` | Works, including volumes without a letter |
 | USB port of a disk | `CM_Get_Parent`, `CM_Get_Device_Interface_ListW`, device address property | Works on a USB 2.0 stick |
+| Powered or asleep | `GetDevicePowerState` | Works on a USB stick: reported off after Windows powered it down, and did not wake it. In S01 it wrongly reported the running NVMe drive as off. That did not recur in 279 readings, but the answer is not used for NVMe |
 | Device events | `CM_Register_Notification` for disks and volumes | Works. Removal and arrival of a USB stick gave two events each |
 
 ## Tested, not used yet
@@ -39,7 +40,6 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | `FSCTL_IS_VOLUME_DIRTY` | Refused: error 1 on the volume, 87 on the root folder | S07, needs another method or elevation |
 | Overlapped, unbuffered `ReadFile` | Works on a file. A misaligned length is refused (error 87) | S04 |
 | `CancelIoEx` | Callable. Cancelling a real pending read is untested | S04 |
-| `GetDevicePowerState` | Reported "not powered" for the running system NVMe drive, so it cannot be trusted alone for sleep detection | S03 |
 
 ## Needs administrator rights
 

@@ -257,6 +257,17 @@ int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size
     }
 }
 
+// Whether Windows has the device powered. Asks the power manager and sends the device nothing, so a
+// sleeping disk stays asleep. `on` is meaningful only on success.
+int32_t wst_power(uint64_t handle, uint32_t *on, uint32_t *error) {
+    *on = *error = 0;
+    if (!handle) { *error = ERROR_INVALID_HANDLE; return 0; }
+    BOOL powered = FALSE;
+    if (!GetDevicePowerState((HANDLE)(uintptr_t)handle, &powered)) { *error = GetLastError(); return 0; }
+    *on = powered ? 1 : 0;
+    return 1;
+}
+
 // ---- Volume names and mounts ----
 enum { WST_LABEL_UNITS = 64, WST_MOUNT_UNITS = 1024 };
 

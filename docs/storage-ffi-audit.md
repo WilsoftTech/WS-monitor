@@ -37,6 +37,7 @@ Scope: `storage/storage_native.c` and `storage/device.blood`. Reviewed 2027-01-0
 | Handles | 76 before and after | Same run |
 | Successful reply | Not exercised on hardware: both disks refused. Parsing is tested with invented data | `parser_tests.blood` |
 | NVMe error log, operation 18 | Log page fixed in the bridge. The caller chooses only the number of entries; anything outside 1 to 64 is refused. Entry offsets are checked against the SDK | Code review, `_Static_assert` lines. Not part of the sanitizer run above |
+| Power state | Asks the Windows power manager. The bridge sends the device no request | Code review. Not part of the sanitizer run above |
 
 ## Low-severity limits
 

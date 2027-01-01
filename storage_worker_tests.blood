@@ -14,6 +14,7 @@ fn stick(path: str, serial: str, number: u32) -> wilsoft_storage.PhysicalDisk {
         layout: .Refused { win32: 21 }
         usb: .None
         nvme: .None
+        powered: .None
     }
 }
 
@@ -97,6 +98,10 @@ layer NoDevices(calls: std.sync.Channel<u32>): wilsoft_storage.StorageDevice {
         let _ = raw
         let _ = q
         fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+    fn powered(raw: u64) -> bool fails { wilsoft_storage.DeviceError } {
+        let _ = raw
+        true
     }
     fn close(raw: u64) { let _ = raw }
     fn volume_names(path: [u16]) -> wilsoft_storage.VolumeNames fails { wilsoft_storage.DeviceError } {
@@ -195,6 +200,10 @@ layer RefusingNvme(lists: std.sync.Atomic<u32>): wilsoft_storage.StorageDevice {
         }
         fail wilsoft_storage.DeviceError { win32: 1 }
     }
+    fn powered(raw: u64) -> bool fails { wilsoft_storage.DeviceError } {
+        let _ = raw
+        true
+    }
     fn close(raw: u64) { let _ = raw }
     fn volume_names(path: [u16]) -> wilsoft_storage.VolumeNames fails { wilsoft_storage.DeviceError } {
         let _ = path
@@ -264,6 +273,19 @@ test "a missing health reading or error log is explained in plain words" {
     assert reply_problem(short, .Nvme) == "the drive's answer was incomplete"
     assert reply_problem(odd, .Nvme) == "the drive's answer could not be understood"
     assert reply_problem(refused, .Nvme) == "Unsupported (Windows error 1)"
+}
+
+test "only a disk reported as off is called asleep" {
+    let d = stick("p1", "SN-1", 1)
+    assert sleep_note(d) is .None
+    d.powered = .Some(true)
+    assert sleep_note(d) is .None
+    d.powered = .Some(false)
+    assert sleep_note(d) is .Some(_)
+    let s = StorageState.new()
+    s.ingest(move found(move [d]))
+    s.finish_smart(move SmartAnswer { path: "p1", fingerprint: "", at_ns: 1, result: .Answer { outcome: .NoData } })
+    assert s.inventory is .Some(inv) && inv.disks[0].powered is .None
 }
 
 test "firmware behind a usb enclosure is not presented as the drive's" {

@@ -133,6 +133,9 @@ layer HealthMachine(live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>): St
         }
         fail DeviceError { win32: 1 }
     }
+    fn powered(raw: u64) -> bool fails { DeviceError } {
+        raw != 1
+    }
     fn close(raw: u64) { let _ = live.fetch_sub(raw, std.sync.Ordering.Relaxed) }
     fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {
         let _ = path
@@ -169,6 +172,25 @@ test "health is read at discovery and again without touching other disks" {
 
 fn refresh_only(mut inv: StorageInventory, live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>) -> bool {
     provide { HealthMachine(live, opens) } { refresh_nvme(mut inv) }
+}
+
+fn power_only(mut inv: StorageInventory, live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>) -> bool {
+    provide { HealthMachine(live, opens) } { refresh_power(mut inv) }
+}
+
+test "power is asked of disks other than nvme and a failure is not an answer" {
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let opens: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let fast = sample_disk("SN-1", "A", 0)
+    fast.nvme = .Some(NvmeReport { path: [65u16, 0u16], log: .Refused { win32: 1 }, warning_c: .None, critical_c: .None, errors: .Refused { win32: 1 }, read_at_ns: 0 })
+    let inv = picture(move [fast, sample_disk("SN-2", "A", 1), sample_disk("SN-3", "Z", 2)], move [])
+    inv.disks[2].powered = .Some(false)
+    assert power_only(mut inv, live, opens)
+    assert inv.disks[0].powered is .None
+    assert inv.disks[1].powered == .Some(false)
+    assert inv.disks[2].powered is .None
+    assert opens.load(std.sync.Ordering.Relaxed) == 1
+    assert live.load(std.sync.Ordering.Relaxed) == 0
 }
 
 test "a drive that disappears keeps its entry with a refused reading" {

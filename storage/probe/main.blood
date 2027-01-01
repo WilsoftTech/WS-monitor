@@ -6,6 +6,7 @@ Usage: storage_probe <mode>
   --check   Cross-checks live replies against each other
   --inventory  Joined view of disks, partitions, volumes and USB ports
   --health  Health verdict of each NVMe disk, with its reasons
+  --power   Whether Windows has each disk powered, without waking any
   --watch N    Reports devices that come and go, for N seconds or until one has done both
 Add --show-serials to print serial numbers, which are hidden by default.
 This program only reads device information. It opens no device for reading or writing data.
@@ -294,6 +295,21 @@ fn run_inventory() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.
     0u8
 }
 
+/// Sends the disks no query, so they are named only by their position in the list.
+fn run_power() -> u8 needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
+    let found = wilsoft_storage.StorageDevice.list(.Disk)?
+    for i in 0..found.paths.len() {
+        let h = wilsoft_storage.open_device(found.paths[i].view_of()) catch { wilsoft_storage.DeviceError { win32 } => {
+            say("Disk $i  could not be opened (Windows error $win32)")?
+            continue
+        } }
+        defer wilsoft_storage.close_device(move h)
+        let state = try h.is_powered()
+        say("Disk $i  ${match state { .Ok(on) => if on { "powered" } else { "off" }, .Err(e) => "not known (Windows error ${e.win32})" }}")?
+    }
+    0u8
+}
+
 /// Uses the same rules as the desktop program.
 fn run_health() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
     for d in wilsoft_storage.discover()?.disks {
@@ -392,6 +408,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { 
                 "--list" => run_list(args.contains("--show-serials"))?
                 "--check" => run_check()?
                 "--inventory" => run_inventory()?
+                "--power" => run_power()?
                 "--health" => run_health()?
                 "--watch" => run_watch(if args.len() > 1 { std.num.parse_u64(args[1]) ?? 60 } else { 60 })?
                 _ => {

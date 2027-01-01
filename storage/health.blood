@@ -92,6 +92,27 @@ priv fn reopen_nvme(path: [u16]) -> NvmeReport needs { StorageDevice } {
     read_nvme_report(h, path)
 }
 
+/// Asks Windows whether each disk other than NVMe is powered. Only opens the disk, with no access
+/// rights, and sends it no query. Returns false when there is no such disk.
+pub fn refresh_power(mut inv: StorageInventory) -> bool needs { StorageDevice } {
+    let any = false
+    for i in 0..inv.disks.len() {
+        if inv.disks[i].nvme is .Some(_) { continue }
+        any = true
+        inv.disks[i].powered = ask_power(inv.disks[i].id.path)
+    }
+    any
+}
+
+priv fn ask_power(path: str) -> Option<bool> needs { StorageDevice } {
+    let units = std.utf16.utf8_to_utf16(path)
+    units.push(0)
+    let h = open_device(units.view_of()) catch { DeviceError { .. } => return .None }
+    defer close_device(move h)
+    let on = h.is_powered() catch { DeviceError { .. } => return .None }
+    .Some(on)
+}
+
 /// Some virtual drives and drivers answer with an empty page. It would otherwise look perfect.
 pub fn health_log_is_blank(h: NvmeHealth) -> bool {
     let none = Counter128 { lo: 0, hi: 0 }

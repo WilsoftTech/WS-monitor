@@ -18,6 +18,7 @@ fn sample_disk(serial: str, path: str, number: u32) -> PhysicalDisk {
         layout: .Value { value: DriveLayout { style: .Mbr, partitions: parts } }
         usb: .None
         nvme: .None
+        powered: .None
     }
 }
 
@@ -192,6 +193,10 @@ layer FakeMachine(events: std.sync.Atomic<u64>, churn: u64, live: std.sync.Atomi
             _ => fail DeviceError { win32: 1 }
         }
         b.into_vec()
+    }
+    fn powered(raw: u64) -> bool fails { DeviceError } {
+        let _ = raw
+        true
     }
     fn close(raw: u64) {
         let _ = raw

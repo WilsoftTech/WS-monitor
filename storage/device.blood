@@ -9,6 +9,7 @@ pub shareable extern service StorageNative {
     fn open(path: [u16], mut error: u32) -> u64 = "wst_open"
     fn close(handle: u64) = "wst_close"
     fn query(handle: u64, op: u32, arg: u32, mut out: [u8], mut got: u32, mut error: u32) -> i32 = "wst_query"
+    fn power(handle: u64, mut on: u32, mut error: u32) -> i32 = "wst_power"
     fn volume(path: [u16], mut text: [u16], mut flags: u32, mut fs_error: u32, mut error: u32) -> i32 = "wst_volume"
     fn usb_location(path: [u16], mut hub: [u16], mut port: u32, mut error: u32) -> i32 = "wst_usb_location"
     fn watch_start(mut error: u32) -> i32 = "wst_watch_start"
@@ -109,6 +110,8 @@ pub shareable service StorageDevice {
     fn list(class: DeviceClass) -> DeviceList fails { DeviceError }
     fn open(path: [u16]) -> u64 fails { DeviceError }
     fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError }
+    /// Whether Windows has the device powered. Does not wake it.
+    fn powered(raw: u64) -> bool fails { DeviceError }
     fn close(raw: u64)
     fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError }
     fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError }
@@ -158,6 +161,10 @@ pub fn DeviceHandle.ask(h: DeviceHandle, q: DeviceQuery) -> Vec<u8> needs { Stor
     StorageDevice.query(h.raw, q)?
 }
 
+pub fn DeviceHandle.is_powered(h: DeviceHandle) -> bool needs { StorageDevice } fails { DeviceError } {
+    StorageDevice.powered(h.raw)?
+}
+
 pub fn close_device(move h: DeviceHandle) needs { StorageDevice } {
     let DeviceHandle { raw } = h
     StorageDevice.close(raw)
@@ -201,6 +208,12 @@ pub layer WindowsStorage: StorageDevice needs { StorageNative } {
             fail DeviceError { win32: error }
         }
         out.slice(0, std.num.min(got.to_u64(), REPLY_BYTES))
+    }
+    fn powered(raw: u64) -> bool fails { DeviceError } {
+        let on: u32 = 0
+        let error: u32 = 0
+        if StorageNative.power(raw, mut on, mut error) == 0 { fail DeviceError { win32: error } }
+        on != 0
     }
     fn close(raw: u64) { StorageNative.close(raw) }
     fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {

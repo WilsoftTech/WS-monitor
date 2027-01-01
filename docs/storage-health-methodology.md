@@ -74,10 +74,19 @@ In `storage/nvme_errors.blood`. The drive keeps its latest errors, and the app r
 
 With every device check (startup, device changes, Refresh), and every 60 seconds while the Storage page is open. The repeated reading opens NVMe disks only, so it cannot wake a sleeping mechanical disk. It may briefly wake a second NVMe disk from a low-power state.
 
+## Sleeping disks
+
+While the Storage page is open, the app also asks Windows every 60 seconds whether each disk other than NVMe is powered. This opens the disk without access rights and sends it no query. If Windows has turned the disk off, the page says "Asleep when last checked".
+
+- Only "off" is shown. A disk can spin down by its own timer, or inside an enclosure, without Windows knowing, so a powered disk is never described as awake.
+- The answer is discarded after a device check or a S.M.A.R.T. reading, because either may wake the disk.
+- NVMe disks are left out, because the answer was once wrong for one.
+
 ## Validation
 
 - Live checks on one NVMe SSD: the temperature agrees with a separate Windows query within 3 °C, and lifetime counters do not go backwards between two readings.
 - Windows also reports that SSD as healthy.
+- Sleep was tested with one USB stick on battery. With the Storage page open, Windows turned the stick off after about two minutes, the page showed it as asleep, and the app neither accessed the stick nor woke it. No mechanical disk was available.
 - The error log of that SSD is empty, which agrees with its lifetime count of zero. Entries with content were tested with invented data only.
 - Warnings were tested with invented data only. No failing drive was available.
 - NVMe values were compared with smartctl 7.5 in back-to-back readings. All 12 matched: warning bits, temperature, spare and its limit, endurance, data read and written, power cycles, hours, unsafe shutdowns, media errors and error log entries.

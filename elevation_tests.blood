@@ -21,6 +21,7 @@ fn ata_disk(path: str, serial: str, bus: wilsoft_storage.BusKind, removable: boo
         layout: .Refused { win32: 21 }
         usb: .None
         nvme: .None
+        powered: .None
     }
 }
 

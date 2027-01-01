@@ -39,6 +39,12 @@ priv fn disk_capacity(d: wilsoft_storage.PhysicalDisk) -> str {
     }
 }
 
+/// Only "off" is reported. A disk can also spin down by itself without Windows knowing, so a disk
+/// that Windows calls powered is not described as awake.
+pub fn sleep_note(d: wilsoft_storage.PhysicalDisk) -> Option<str> {
+    if d.powered == .Some(false) { .Some("Asleep when last checked: Windows had turned it off to save power.") } else { .None }
+}
+
 priv fn media_label(d: wilsoft_storage.PhysicalDisk) -> str {
     match d.rotating {
         wilsoft_storage.Reply.Value { value: spins } => if spins { "Mechanical disk" } else { "Solid state" }
@@ -160,6 +166,7 @@ priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut
         note(p, mut v, "unchecked", "Not checked yet, which says nothing about this disk's condition.")
     }
     if here { note(p, mut v, "busy", "Waiting for permission and for the disk to answer.") }
+    if sleep_note(d) is .Some(text) { note(p, mut v, "asleep", "$text Reading it will wake it.") }
     action_button(p, mut v, "read", "Read S.M.A.R.T. data", "Needs administrator permission", !busy, .ReadSmart { path: d.id.path.clone() })
     note(p, mut v, "consent", "Windows will ask for administrator permission. The disk is only read, and may spin up.")
 }
@@ -279,6 +286,7 @@ priv fn draw_disk_cards(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<A
                 v.text("capacity", disk_capacity(d), big)
                 note(p, mut v, "link", connection_label(d))
                 note(p, mut v, "health", health_summary(s.storage, d))
+                if sleep_note(d) is .Some(text) { note(p, mut v, "asleep", text) }
                 note(p, mut v, "mounts", "Drives: ${join_or(wilsoft_storage.disk_mounts(inv, d), "none")}")
                 note(p, mut v, "rates", disk_rates(s.telemetry, d.number))
                 action_button(p, mut v, "open", "Details", "Health, identity, connection and partitions", true, .OpenDisk { path: .Some(d.id.path.clone()) })
