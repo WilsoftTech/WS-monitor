@@ -83,7 +83,8 @@ priv fn map_legend(p: Palette, mut v: ui.View<AppMsg>) {
     }
 }
 
-priv fn draw_scan_state(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_storage.ScanState, width: f32) {
+/// Result and figures, without the map.
+priv fn draw_scan_figures(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_storage.ScanState) {
     let bad = state.unreadable + state.no_answer
     note(p, mut v, "result", wilsoft_storage.scan_result_label(state))
     if bad > 0 { note(p, mut v, "link", "Errors can also come from the cable, the port or a USB enclosure.") }
@@ -91,8 +92,36 @@ priv fn draw_scan_state(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_stora
     kv_row(p, mut v, "time", if state.stop == wilsoft_storage.ScanStop.Running { "Time so far" } else { "Time taken" }, format_uptime(state.elapsed_ns / NS_PER_SEC))
     kv_row(p, mut v, "bytes", "Data read", format_bytes_iec(state.bytes_read))
     kv_row(p, mut v, "slowest", "Slowest block", "${state.slowest_micros / 1000} ms")
+}
+
+priv fn draw_scan_state(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_storage.ScanState, width: f32) {
+    draw_scan_figures(p, mut v, state)
     scan_map(p, mut v, state.cells, width)
     map_legend(p, mut v)
+}
+
+/// Shows how a scan ended when its disk has been unplugged, because the disk's own page has closed.
+pub fn draw_scans_without_disk(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let gone = s.storage.scans_without_disk()
+    for i in 0..gone.len() {
+        let view = gone[i]
+        let title = fit_text(mut v, "SCAN OF A DISCONNECTED DISK  ${view.title}", font_ui(11.0, ui.FACE_SEMIBOLD), l.width - CARD_PAD * 2.0 - 2.0)
+        card(p, mut v, "gone_$i", title) { mut v =>
+            let .Some(r) = view.report else {
+                note(p, mut v, "waiting", "Waiting for permission and for the disk to answer.")
+                return
+            }
+            if scan_problem(r) is .Some(text) { note(p, mut v, "problem", text) }
+            if r is .Map { state } {
+                if scan_report_ended(r) { note(p, mut v, "ended", "Ended ${ago_label(s.now_ns, view.at_ns)}.") }
+                draw_scan_figures(p, mut v, state)
+            } else if view.earlier is .Some(k) {
+                note(p, mut v, "earlier", "The result below is from the scan before that, which ended ${ago_label(s.now_ns, k.ended_ns)}.")
+                draw_scan_figures(p, mut v, k.state)
+            }
+            note(p, mut v, "map", "Connect the disk to the same port to see the map on its page.")
+        }
+    }
 }
 
 pub fn draw_scan(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.StorageInventory, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
@@ -118,6 +147,7 @@ pub fn draw_scan(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.St
                 note(p, mut v, "waiting", "Waiting for permission and for the disk to answer.")
             }
             if running {
+                note(p, mut v, "awake", "Windows is asked not to sleep by itself during the scan. Closing the lid or choosing Sleep still works, and on battery Windows may sleep anyway.")
                 action_button(p, mut v, "cancel", "Stop scan", "The disk is left as it is", true, .CancelScan)
                 return
             }

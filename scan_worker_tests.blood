@@ -204,6 +204,26 @@ test "a scan without a result does not erase the one before it" {
     assert blocks_shown(s, "a", "SN-1") == .Some(9u64)
 }
 
+test "a scan of an unplugged disk stays visible until the disk returns" {
+    let s = scan_state()
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.ingest_scan(ended_scan(6), 10)
+    assert s.begin_scan("b", .Full) is .Some(_)
+    s.ingest_scan(ended_scan(7), 20)
+    assert s.scans_without_disk().len() == 0
+    s.ingest(found(move [scan_disk("b", "SN-2")]))
+    let gone = s.scans_without_disk()
+    assert gone.len() == 1 && gone[0].path == "a" && !gone[0].title.is_empty() && !gone[0].title.contains("SN-1")
+    s.ingest(found(move []))
+    assert s.scans_without_disk().len() == 2 && s.scans_without_disk()[0].path == "b"
+    // Another disk in the same place is not the one that was scanned.
+    s.ingest(found(move [scan_disk("a", "SN-9"), scan_disk("b", "SN-2")]))
+    assert s.scans_without_disk().len() == 1
+    s.ingest(found(move [scan_disk("a", "SN-1"), scan_disk("b", "SN-2")]))
+    assert s.scans_without_disk().len() == 0
+    assert blocks_shown(s, "a", "SN-1") == .Some(6u64)
+}
+
 test "an abandoned first scan leaves nothing behind" {
     let s = scan_state()
     s.abandon_scan()

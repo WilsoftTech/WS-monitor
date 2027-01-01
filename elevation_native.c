@@ -89,7 +89,7 @@ static int helper_path(wchar_t path[WSE_PATH]) {
 
 // One running helper. `o`, `event` and `buf` belong to Windows while `pending` is set.
 typedef struct {
-    HANDLE pipe, event, process;
+    HANDLE pipe, event, process, awake;
     OVERLAPPED o;
     ULONGLONG deadline;
     int pending;
@@ -103,10 +103,14 @@ static void close_helper(Helper *h) {
         GetOverlappedResult(h->pipe, &h->o, &got, TRUE);
         h->pending = 0;
     }
+    if (h->awake) {
+        PowerClearRequest(h->awake, PowerRequestSystemRequired);
+        CloseHandle(h->awake);
+    }
     if (h->process) CloseHandle(h->process);
     if (h->event) CloseHandle(h->event);
     if (h->pipe) CloseHandle(h->pipe);
-    h->process = h->event = h->pipe = NULL;
+    h->process = h->event = h->pipe = h->awake = NULL;
 }
 
 // Creates the pipe and starts the helper, which blocks while Windows asks for consent. `scan` is NULL for a health reading.
@@ -168,6 +172,19 @@ int32_t wse_read(uint32_t disk, uint8_t *out, size_t size, uint32_t *stage, uint
 }
 
 // ---- Surface scan ----
+// Asks Windows not to sleep by itself until the scan is closed. The screen may still turn off, and the user can still
+// put the computer to sleep. A scan without this request is still useful, so a failure is not reported.
+// Windows drops the request by itself if this program ends.
+static HANDLE keep_awake(void) {
+    wchar_t why[] = L"A disk surface scan is running.";
+    REASON_CONTEXT reason = { .Version = POWER_REQUEST_CONTEXT_VERSION, .Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING, .Reason.SimpleReasonString = why };
+    HANDLE r = PowerCreateRequest(&reason);
+    if (r == INVALID_HANDLE_VALUE) return NULL;
+    if (PowerSetRequest(r, PowerRequestSystemRequired)) return r;
+    CloseHandle(r);
+    return NULL;
+}
+
 // Starts a scan and waits for the helper to connect. Returns 0 on failure, otherwise a value for the two calls
 // below, which must come from one thread at a time and end with wse_scan_close.
 uint64_t wse_scan_open(uint32_t disk, uint32_t full, uint32_t *stage, uint32_t *error) {
@@ -175,6 +192,7 @@ uint64_t wse_scan_open(uint32_t disk, uint32_t full, uint32_t *stage, uint32_t *
     if (!h) { *stage = WSE_SETUP; *error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
     if (start_helper(h, disk, full ? L"full" : L"quick", stage, error)) {
         if (accept_helper(h->pipe, h->event, h->process, GetTickCount64() + WSE_WAIT_MS, stage, error)) {
+            h->awake = keep_awake();
             h->deadline = GetTickCount64() + WSE_WAIT_MS;
             *stage = WSE_OK;
             return (uint64_t)(uintptr_t)h;

@@ -181,6 +181,8 @@ pub struct KeptScan {
 
 /// The scan shown on a disk's page. `fingerprint` contains the serial number: never display it.
 pub struct ScanView {
+    /// The disk's name when the scan began, for when it is no longer connected.
+    pub title: str
     pub path: str
     pub fingerprint: str
     pub mode: wilsoft_storage.ScanMode
@@ -231,14 +233,14 @@ pub fn StorageState.begin_scan(mut s: StorageState, path: str, mode: wilsoft_sto
     for v in s.scans { if v.is_for(path, d.id.fingerprint) { earlier = v.result() } else { others.push(v.clone()) } }
     let from = if others.len() >= SCANS_KEPT_MAX { others.len() + 1 - SCANS_KEPT_MAX } else { 0 }
     s.scans = others[from..others.len()].to_vec()
-    s.scans.push(ScanView { path: path.clone(), fingerprint: d.id.fingerprint.clone(), mode: mode, report: .None, at_ns: 0, earlier: earlier })
+    s.scans.push(ScanView { title: wilsoft_storage.disk_name(d), path: path.clone(), fingerprint: d.id.fingerprint.clone(), mode: mode, report: .None, at_ns: 0, earlier: earlier })
     .Some(request)
 }
 
 /// Takes back a scan that could not be handed to its task.
 pub fn StorageState.abandon_scan(mut s: StorageState) {
     if (try s.scans.pop()) is .Ok(v) && v.earlier is .Some(k) {
-        s.scans.push(ScanView { path: v.path.clone(), fingerprint: v.fingerprint.clone(), mode: k.state.plan.mode, report: .Some(.Map { state: k.state.clone() }), at_ns: k.ended_ns, earlier: .None })
+        s.scans.push(ScanView { title: v.title.clone(), path: v.path.clone(), fingerprint: v.fingerprint.clone(), mode: k.state.plan.mode, report: .Some(.Map { state: k.state.clone() }), at_ns: k.ended_ns, earlier: .None })
     }
 }
 
@@ -248,6 +250,19 @@ pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport, now_ns:
     if r is .Map { .. } { s.scans[i].earlier = .None }
     s.scans[i].at_ns = now_ns
     s.scans[i].report = .Some(r)
+}
+
+/// Scans of disks that are not in the current list, newest first. Their own pages cannot be opened.
+pub fn StorageState.scans_without_disk(s: StorageState) -> Vec<ScanView> {
+    let out: Vec<ScanView> = []
+    let .Some(inv) = s.inventory else { return out }
+    for k in 0..s.scans.len() {
+        let v = s.scans[s.scans.len() - 1 - k]
+        let here = false
+        for d in inv.disks { if v.is_for(d.id.path, d.id.fingerprint) { here = true } }
+        if !here { out.push(v.clone()) }
+    }
+    out
 }
 
 /// The last scan of this disk. A replacement in the same place does not inherit it.

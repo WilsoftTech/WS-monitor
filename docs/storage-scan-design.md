@@ -47,6 +47,17 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 6. It also stops after 100 problem blocks, or 3 unanswered in a row.
 7. Any disk may be scanned, including the one Windows runs from. That page adds a note that the computer may feel slow.
 8. The last scan of each disk stays on its page until the next scan of that disk, or until the app closes. A scan that never started, for example because permission was declined, leaves the earlier result in place. Nothing is saved to a file.
+9. When a scanned disk is unplugged, its page closes, so the Storage page shows the result and figures instead. The map returns with the disk.
+10. While a scan is open, the app (not the helper) asks Windows not to sleep by itself. See "Sleep" below.
+
+## Sleep
+
+The app holds a Windows power request from the moment the helper connects until the scan is closed. Windows drops it if the app ends. The screen may still turn off. The limits are [documented by Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest), and the page mentions them during a scan:
+
+- Closing the lid, the power button and the Sleep command still put the computer to sleep.
+- On battery, computers with Modern Standby drop the request 5 minutes after the normal sleep time.
+
+If Windows refuses the request, the scan runs without it. What happens to a scan when the computer does sleep has not been tested.
 
 ## Wording
 
@@ -88,6 +99,7 @@ The real launcher and the real helper code were run against each other with Addr
 | Helper silent during a scan | The app gave up 30 s after the last record in three timed runs. One earlier run took 100 s in total; the cause was not found and it did not recur |
 | Read that cannot be cancelled | Recorded as unanswered after 15 s, and the helper ended |
 | Health reading through the same launcher | Still answers. Its disk part was not exercised here |
+| Stay-awake request (added later, same method) | Windows reported the system as required during a scan, and not before or after it. This held for a full, a stopped and a failed scan. 60 launches after a warm-up: handles 323, then 324 |
 | 125 launches, scans and failures mixed | Handles went from 322 to 323 and stayed there |
 
 The real helper refused four malformed command lines, and ended without opening a disk when no pipe was waiting. Blood tests cover arguments, headers, records, limits, the worker and the wording.
@@ -164,5 +176,4 @@ The scan sampled about 0.8% of the disk. An earlier quick scan of this disk the 
 ## Still open
 
 1. Unplugging a disk during a scan, and a disk with real errors.
-2. The computer may go to sleep during a long full scan. Nothing prevents that yet.
-3. When a disk is unplugged its page closes, so the result of a scan it interrupts can be seen only after the disk is connected again.
+2. Live: a full scan that lasts longer than the computer's sleep time.

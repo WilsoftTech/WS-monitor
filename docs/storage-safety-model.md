@@ -23,6 +23,7 @@
 - Uses a separate read-only data handle in an elevated helper. The zero-access path stays as it is.
 - Checks alignment, range and capacity before each read, with no addition that can overflow.
 - Never starts by itself. Recommends a backup first if health warnings exist.
+- Asks Windows not to sleep by itself while it runs. This changes no setting and ends with the scan.
 
 **File writes (S05, S06)**
 - A separate write service, so read-only code cannot reach it.

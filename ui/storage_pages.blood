@@ -261,6 +261,7 @@ pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<
         draw_disk_details(s, p, l, inv, inv.disks[i], mut v)
         return
     }
+    draw_scans_without_disk(s, p, l, mut v)
     let t = s.telemetry
     rate_chart(p, mut v, "history", "DISK THROUGHPUT", t.read_series, "Read", t.write_series, "Write", l.width, s.config.refresh_interval_ms)
     draw_disk_cards(s, p, l, mut v)
