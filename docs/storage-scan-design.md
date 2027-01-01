@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. Two quick scans and two full scans of real disks have finished, another was stopped by the user, and in another the disk was unplugged.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. Phase S04 is closed; see `storage-phase-s04-report.md`. Two quick scans and two full scans of real disks have finished, another was stopped by the user, and in another the disk was unplugged.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
