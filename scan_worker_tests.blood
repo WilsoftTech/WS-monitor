@@ -175,6 +175,9 @@ test "each disk keeps its own last scan" {
     s.ingest_scan(ended_scan(SCAN_BLOCKS), 10)
     assert s.begin_scan("b", .Full) is .Some(_)
     assert s.scanning()
+    // Only the disk being scanned may offer to stop it.
+    assert s.scan_of(scan_disk("a", "SN-1")) is .Some(v) && !v.running()
+    assert s.scan_of(scan_disk("b", "SN-2")) is .Some(v) && v.running()
     assert blocks_shown(s, "a", "SN-1") == .Some(SCAN_BLOCKS)
     s.ingest_scan(ended_scan(5), 20)
     assert blocks_shown(s, "a", "SN-1") == .Some(SCAN_BLOCKS)

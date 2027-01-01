@@ -146,14 +146,14 @@ pub fn draw_scan(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.St
             } else {
                 note(p, mut v, "waiting", "Waiting for permission and for the disk to answer.")
             }
-            if running {
+            // Stop ends whichever scan is running, so only the page of that disk may offer it.
+            if view.running() {
                 note(p, mut v, "awake", "Windows is asked not to sleep by itself during the scan. Closing the lid or choosing Sleep still works, and on battery Windows may sleep anyway.")
                 action_button(p, mut v, "cancel", "Stop scan", "The disk is left as it is", true, .CancelScan)
                 return
             }
-        } else if running {
-            note(p, mut v, "other", "Another disk is being scanned.")
         }
+        if running { note(p, mut v, "other", "Another disk is being scanned.") }
         if wilsoft_storage.scan_warning(disk_level(s.storage, d)) is .Some(text) { note(p, mut v, "warning", text) }
         let free = !running && s.storage.smart_busy is .None
         action_button(p, mut v, "quick", "Quick scan", "Reads 4,096 samples across the disk", free, .StartScan { path: d.id.path.clone(), mode: .Quick })

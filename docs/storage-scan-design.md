@@ -190,9 +190,27 @@ The user started a full scan from the desktop app and pulled the disk out while 
 | Helper | No helper process was running at 17:56:38 |
 | Windows log | No disk errors between the start of the app (17:55:02) and that check |
 
-The card was above the visible part of the page, because the page kept its scroll position when the disk's own page closed. This was corrected afterwards and checked with a simulated unplugging. The return of the map after reconnecting was not checked.
+The card was above the visible part of the page, because the page kept its scroll position when the disk's own page closed. This was corrected afterwards and checked with a simulated unplugging.
+
+### Live unplugging and reconnecting, 2027-01-01
+
+Repeated by the user with the corrected app, this time with a quick scan of the same SanDisk stick.
+
+| Item | Result |
+|---|---|
+| Blocks | 286 of 4,096 read, 286 MiB, none unreadable or unanswered |
+| Time taken, slowest block | 17 s, 192 ms |
+| Text shown | "The disk was disconnected during the scan. No read errors before that." |
+| After unplugging | The card for a disconnected disk came into view by itself. Reported by the user |
+| After reconnecting to the same port | The disk's page showed the result and the partial map again. Seen in the app window at 18:10:38 |
+| Windows log | No disk errors between the start of the app (18:06:29) and that check |
+
+This test showed a fault: while another disk was being scanned, the page of a disk with a kept result offered Stop, which would have stopped the other scan. Only the page of the disk being scanned offers it now.
+
+## Not tested
+
+- **A disk with real errors.** None was available. Unreadable and unanswered blocks were tested only with invented replies, and in the launcher harness with a file in place of a disk.
 
 ## Still open
 
-1. A disk with real errors.
-2. Live: a full scan that lasts longer than the computer's sleep time.
+1. Live: a full scan that lasts longer than the computer's sleep time.

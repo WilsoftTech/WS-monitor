@@ -212,12 +212,14 @@ priv fn ScanView.result(v: ScanView) -> Option<KeptScan> {
     v.earlier.clone()
 }
 
-/// Only the newest scan can still be running.
-pub fn StorageState.scanning(s: StorageState) -> bool {
-    if s.scans.len() == 0 { return false }
-    let .Some(r) = s.scans[s.scans.len() - 1].report else { return true }
+/// True until this scan's last report arrives. A kept result of another disk is not running.
+pub fn ScanView.running(v: ScanView) -> bool {
+    let .Some(r) = v.report else { return true }
     !scan_report_ended(r)
 }
+
+/// True while any disk is being scanned. Only the newest scan can still be running.
+pub fn StorageState.scanning(s: StorageState) -> bool { s.scans.len() > 0 && s.scans[s.scans.len() - 1].running() }
 
 /// Prepares a scan of a disk on the page, or `.None` when it cannot be scanned or the helper is busy.
 pub fn StorageState.begin_scan(mut s: StorageState, path: str, mode: wilsoft_storage.ScanMode) -> Option<ScanRequest> {
