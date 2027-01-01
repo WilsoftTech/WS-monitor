@@ -80,7 +80,22 @@ fn print_disk(h: wilsoft_storage.DeviceHandle, serials: bool) needs { wilsoft_st
         say("      media errors ${counter(n.media_errors)}, error log entries ${counter(n.error_log_entries)}")?
     }
     say("    NVMe identify           ${wilsoft_storage.reply_status(wilsoft_storage.ask_device(h, .NvmeController, { b => try wilsoft_storage.read_nvme_controller(b) }), bus)}")?
-    say("    ATA S.M.A.R.T.          Not tested (needs elevation, and no ATA disk was available)")?
+    let smart = wilsoft_storage.ask_device(h, .AtaSmartData, { b => try wilsoft_storage.read_smart_data(b) })
+    say("    ATA S.M.A.R.T. data     ${wilsoft_storage.reply_status(smart, bus)}")?
+    let limits = wilsoft_storage.ask_device(h, .AtaSmartThresholds, { b => try wilsoft_storage.read_smart_thresholds(b) })
+    say("    ATA S.M.A.R.T. limits   ${wilsoft_storage.reply_status(limits, bus)}")?
+    if smart is .Value { value: list } {
+        let known: Vec<wilsoft_storage.SmartThreshold> = if limits is .Value { value: t } { t.clone() } else { [] }
+        for a in list {
+            let state = match wilsoft_storage.threshold_state(a, known.view_of()) {
+                wilsoft_storage.ThresholdState.Above => "above its limit"
+                wilsoft_storage.ThresholdState.FailedBefore => "was below its limit before"
+                wilsoft_storage.ThresholdState.FailingNow => "BELOW ITS LIMIT"
+                wilsoft_storage.ThresholdState.NoThreshold => "no limit"
+            }
+            say("      ${a.id} ${a.name}: value ${a.current}, worst ${a.worst}, raw ${a.raw}, $state")?
+        }
+    }
 }
 
 fn print_usb_hub(h: wilsoft_storage.DeviceHandle) needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError } {

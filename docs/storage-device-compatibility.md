@@ -28,11 +28,19 @@ Health values were not compared with another tool. CrystalDiskInfo and smartctl 
 
 A flash drive has no separate bridge. Here the status only means that the device does not answer the query.
 
+| | SATA SSD in a USB enclosure |
+|---|---|
+| Model, firmware | Verbatim Vi550 S3, 0157 |
+| Connection | USB Attached SCSI, Microsoft driver |
+| Identity, capacity, sectors, partitions, media type | Supported |
+| Temperature | Bridge restricted (error 1117) |
+| Failure prediction, ATA S.M.A.R.T., NVMe health | Bridge restricted (error 1) |
+
 ## Not tested
 
 | Device | Expected difficulty |
 |---|---|
-| SATA SSD, mechanical disk | S.M.A.R.T. needs elevation. Sleeping disks must not be woken |
+| Directly connected SATA SSD, mechanical disk | S.M.A.R.T. may work without elevation. Sleeping disks must not be woken |
 | USB hard disk, USB SSD, NVMe enclosure | Depends on the bridge |
 | Other USB flash drives, SD card | Usually no health data |
 | SAS, RAID, Storage Spaces | Controller may hide the disks |

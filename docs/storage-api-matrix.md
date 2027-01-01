@@ -19,6 +19,7 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | Partitions | `IOCTL_DISK_GET_DRIVE_LAYOUT_EX` | Works, although Microsoft documents that read access is needed |
 | Volume to disk mapping | `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` | Works |
 | Failure prediction | `IOCTL_STORAGE_PREDICT_FAILURE` | Refused by this NVMe drive (error 1). Untested on ATA, where it should return S.M.A.R.T. data without elevation |
+| ATA S.M.A.R.T. data and limits | `SMART_RCV_DRIVE_DATA_EX` | Not supported by this NVMe drive (error 50). Refused by a USB enclosure (error 1). Untested on a directly connected SATA disk |
 | USB hub, port and link | `IOCTL_USB_GET_NODE_INFORMATION`, `..._CONNECTION_INFORMATION_EX` and `_EX_V2` | Works |
 | Device list | `SetupDiGetClassDevsW`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetailW` | Works |
 | Volume label, filesystem, mount paths | `GetVolumeNameForVolumeMountPointW`, `GetVolumePathNamesForVolumeNameW`, `GetVolumeInformationW` | Works, including volumes without a letter |
@@ -33,7 +34,6 @@ Device queries are sent through a handle opened with access 0. The last three ro
 | NVMe error log (page 01h) | Returns data | S03 |
 | NVMe health log for namespace FFFFFFFFh through the device property | Refused (error 1117). Namespace 0 works | - |
 | Endurance property | Refused (error 1117) | - |
-| `SMART_RCV_DRIVE_DATA_EX` | Passes the access check. Not supported by this NVMe drive (error 50). Untested on ATA | S03 |
 | `IOCTL_DISK_IS_WRITABLE` | Works | Later |
 | `FSCTL_GET_NTFS_VOLUME_DATA` | Works through the root folder, not through a zero-access volume handle | S07 |
 | `FSCTL_IS_VOLUME_DIRTY` | Refused: error 1 on the volume, 87 on the root folder | S07, needs another method or elevation |

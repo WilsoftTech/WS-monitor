@@ -1,6 +1,6 @@
 # ATA Health and the Elevated Helper: Design
 
-**Status: proposal. No code exists.** Written 2027-01-01 for Phase S03.
+**Status: route B is in the bridge and the probe. The helper is a proposal with no code.** Written 2027-01-01 for Phase S03.
 
 ## Recommendation
 
@@ -18,13 +18,19 @@ An earlier document said that ATA S.M.A.R.T. needs administrator rights. That is
 | Attributes | Yes | Expected | Yes |
 | Thresholds | No | Expected | Yes |
 | Windows version | All supported | Windows 11 and later headers | All supported |
-| In the bridge today | Yes (operation 11) | No | No |
+| In the bridge today | Yes (operation 11) | Yes (operations 16 and 17) | No |
 
 ### Evidence
 
 - **A.** The SDK defines it with no access requirement. Microsoft's sample disk driver fills the reply with the drive's 512-byte S.M.A.R.T. data. The smartmontools maintainer [describes smartctl using it](https://inbox.sourceware.org/cygwin/d5922237-d5ee-e82f-f35e-4fad284c7fb5@t-online.de/) for SATA disks without administrator rights.
 - **B.** `winioctl.h` defines it with no access requirement. On this computer's NVMe disk, through a handle with access 0, it returned "not supported" (error 50). The older call returned "access denied" (error 5) on an identical handle, and an invented code returned error 1. So Windows knows the call and does not demand rights. No Microsoft documentation page was found for it.
-- **Not proven:** neither has been tried on an ATA disk here.
+- **Not proven:** neither has been tried on a directly connected ATA disk here.
+
+### Result through a USB enclosure
+
+A Verbatim Vi550 S3 SATA SSD was tested in a USB enclosure that uses Microsoft's USB Attached SCSI driver. Routes A and B were both refused (error 1). This says nothing about the disk, or about SATA disks connected directly.
+
+Route C is unlikely to work there either, because it belongs to the same family of calls. The usual way through a USB enclosure is SCSI/ATA Translation: an ATA command wrapped in a SCSI one. Windows requires read and write access for that, and so administrator rights. **For USB enclosures, the helper would therefore need two or three fixed SCSI commands instead of route C**, built in its own bridge and never taken from the caller. Whether this enclosure supports them is unknown until tried.
 
 ### Two cautions for route A
 
@@ -33,9 +39,9 @@ An earlier document said that ATA S.M.A.R.T. needs administrator rights. That is
 
 ## Step 1: test on a SATA disk
 
-1. Add one fixed operation to the bridge for route B, with two permitted subcommands: read data (D0h) and read thresholds (D1h).
-2. Add both routes to `storage_probe --list`.
-3. Compare the values with smartctl run as administrator.
+1. Done: two fixed operations for route B, read data (D0h) and read thresholds (D1h).
+2. Done: both routes are in `storage_probe --list`.
+3. Open: run it on a directly connected SATA disk and compare the values with smartctl run as administrator.
 
 | Result | Next step |
 |---|---|
@@ -108,10 +114,10 @@ The last row matters today: builds are unsigned and sit in a folder the user can
 | Run the whole app as administrator | Puts the interface and all parsing of device data at full rights |
 | Windows service | Permanent full-rights code for an occasional read |
 | Scheduled task with stored rights | Removes the consent prompt for every program running as the user |
-| ATA pass-through | Accepts any ATA command, including destructive ones. The S.M.A.R.T. calls are narrower |
+| General ATA or SCSI pass-through | Accepts any command, including destructive ones. Only fixed commands inside the helper are acceptable |
 
 ## Decisions needed
 
-1. Approve Step 1, which adds one read-only operation to the bridge.
-2. Provide a SATA disk. A SATA disk in a USB enclosure does not answer the same question.
+1. Decide whether disks in USB enclosures matter enough to build the helper.
+2. Provide a directly connected SATA disk to settle routes A and B.
 3. Permit installing smartctl for the comparison.

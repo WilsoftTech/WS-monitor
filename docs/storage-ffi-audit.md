@@ -28,6 +28,15 @@ Scope: `storage/storage_native.c` and `storage/device.blood`. Reviewed 2027-01-0
 | Path and buffer sizes | Wrong sizes and missing terminators are refused | AddressSanitizer and UndefinedBehaviorSanitizer, 60,750 device paths |
 | Handles | 77 before and after | Same run |
 
+## S03 additions
+
+| Area | Finding | Evidence |
+|---|---|---|
+| ATA S.M.A.R.T. operations 16 and 17 | The command is fixed in the bridge. The caller's argument is ignored | Code review |
+| Buffer sizes and undefined behaviour | No reports | AddressSanitizer and UndefinedBehaviorSanitizer, 9,000 queries, capacities from 0 to 65,536 |
+| Handles | 76 before and after | Same run |
+| Successful reply | Not exercised on hardware: both disks refused. Parsing is tested with invented data | `parser_tests.blood` |
+
 ## Low-severity limits
 
 1. **Device replaced between listing and opening.** A device without a serial number has a path based on its port, so another one could take its place. Harmless for read-only queries. S02 reads each disk through one handle and repeats the pass if devices change. S05 must check identity before every write.

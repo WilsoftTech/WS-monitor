@@ -325,6 +325,28 @@ test "a usb 3 device in a usb 2 port is reported as reduced" {
     assert negotiated_speed(p, fast) == UsbSpeed.SuperPlus
 }
 
+test "a smart reply is unwrapped only when driver and drive both agree" {
+    let page = zeros(512)
+    put_attribute(mut page, 0, 5, 0x33, 90, 80, 24)
+    fix_checksum(mut page)
+    let b = zeros(16)
+    b.put_u32_le(0, 512)
+    b.push_bytes(page.view_of())
+    let a = read_smart_data(b.view_of())?
+    assert a.len() == 1
+    assert a[0].raw == 24
+    assert read_smart_thresholds(b.view_of())?.len() == 1
+    assert refuses_all_prefixes(b.view_of()) { x => (try read_smart_data(x)).is_ok() }
+    put_u8(mut b, 4, 1)
+    assert (try smart_payload(b.view_of())).is_err()
+    put_u8(mut b, 4, 0)
+    put_u8(mut b, 5, 4)
+    assert (try smart_payload(b.view_of())).is_err()
+    put_u8(mut b, 5, 0)
+    b.put_u32_le(0, 511)
+    assert (try smart_payload(b.view_of())).is_err()
+}
+
 test "random replies never trap a parser" (seed: u64) {
     let x = seed * 2_654_435_761 + 12345
     let rounds: u64 = 0
@@ -350,6 +372,8 @@ test "random replies never trap a parser" (seed: u64) {
         let _ = (try parse_nvme_controller(v)).is_ok()
         let _ = (try parse_nvme_namespace(v)).is_ok()
         let _ = (try parse_ata_identify(v)).is_ok()
+        let _ = (try read_smart_data(v)).is_ok()
+        let _ = (try read_smart_thresholds(v)).is_ok()
         let _ = (try parse_usb_port(v)).is_ok()
         let _ = (try parse_usb_link(v)).is_ok()
         let _ = (try parse_hub_port_count(v)).is_ok()

@@ -47,6 +47,24 @@ priv fn checksum_ok(b: [u8]) -> bool {
     sum % 256 == 0
 }
 
+/// The 512-byte page inside a `SENDCMDOUTPARAMS`. Windows can report success while the driver status
+/// says that the drive refused, so both are checked.
+pub fn smart_payload(b: [u8]) -> Vec<u8> fails { ParseError } {
+    need_bytes(b, 0, 16)?
+    if b[4] != 0 || b[5] != 0 { fail .BadSignature }
+    if read_u32(b, 0)? < 512 { fail .BadLength { at: 0 } }
+    need_bytes(b, 16, 512)?
+    b[16..528].to_vec()
+}
+
+pub fn read_smart_data(b: [u8]) -> Vec<SmartAttribute> fails { ParseError } {
+    parse_smart_data(smart_payload(b)?.view_of())?
+}
+
+pub fn read_smart_thresholds(b: [u8]) -> Vec<SmartThreshold> fails { ParseError } {
+    parse_smart_thresholds(smart_payload(b)?.view_of())?
+}
+
 /// SMART READ DATA: up to 30 attributes of 12 bytes, then a checksum in the last byte.
 pub fn parse_smart_data(b: [u8]) -> Vec<SmartAttribute> fails { ParseError } {
     need_bytes(b, 0, 512)?

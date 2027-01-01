@@ -4,7 +4,7 @@
 
 ```text
 Windows storage drivers
-    │  15 fixed queries through handles with no read or write access,
+    │  17 fixed queries through handles with no read or write access,
     │  plus volume names, USB location and a device event counter
 storage/storage_native.c     opens, asks, returns raw bytes and the error code
     │

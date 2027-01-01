@@ -41,6 +41,9 @@ pub enum DeviceQuery {
     UsbHubInfo
     UsbPortInfo { port: u32 }
     UsbPortLink { port: u32 }
+    /// May wake a sleeping disk: never send it on a timer.
+    AtaSmartData
+    AtaSmartThresholds
 }
 
 /// Keep in step with the operation list in storage_native.c.
@@ -61,6 +64,8 @@ pub fn DeviceQuery.code(q: DeviceQuery) -> (u32, u32) {
         DeviceQuery.UsbHubInfo => (13, 0)
         DeviceQuery.UsbPortInfo { port } => (14, port)
         DeviceQuery.UsbPortLink { port } => (15, port)
+        DeviceQuery.AtaSmartData => (16, 0)
+        DeviceQuery.AtaSmartThresholds => (17, 0)
     }
 }
 

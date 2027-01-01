@@ -101,6 +101,9 @@ AT(USB_NODE_CONNECTION_INFORMATION_EX, Speed, 23);
 AT(USB_NODE_CONNECTION_INFORMATION_EX, DeviceIsHub, 24);
 AT(USB_NODE_CONNECTION_INFORMATION_EX, ConnectionStatus, 31);
 AT(USB_NODE_CONNECTION_INFORMATION_EX_V2, Flags, 12);
+AT(SENDCMDINPARAMS, irDriveRegs, 4);
+AT(SENDCMDOUTPARAMS, DriverStatus, 4);
+AT(SENDCMDOUTPARAMS, bBuffer, 16);
 
 enum { WST_PATH_UNITS = 512, WST_REPLY_MAX = 65536 };
 
@@ -110,6 +113,7 @@ enum {
     OP_NVME_HEALTH = 5, OP_NVME_CONTROLLER = 6, OP_NVME_NAMESPACE = 7,
     OP_DEVICE_NUMBER = 8, OP_GEOMETRY = 9, OP_LAYOUT = 10, OP_PREDICT_FAILURE = 11,
     OP_VOLUME_EXTENTS = 12, OP_USB_HUB = 13, OP_USB_PORT = 14, OP_USB_PORT_V2 = 15,
+    OP_ATA_SMART_DATA = 16, OP_ATA_SMART_THRESHOLDS = 17,
 };
 
 // Lists device interface paths: kind 1 disks, 2 volumes, 3 USB hubs. `paths` holds fixed slots of
@@ -193,6 +197,15 @@ static int32_t nvme(HANDLE h, STORAGE_PROPERTY_ID id, DWORD type, DWORD value, D
     return run(h, IOCTL_STORAGE_QUERY_PROPERTY, &in, sizeof(in), out, cap, got, error);
 }
 
+// Reads one 512-byte S.M.A.R.T. page. Callers below pass only READ_ATTRIBUTES or READ_THRESHOLDS. The older
+// SMART_RCV_DRIVE_DATA needs read and write access; this one needs none, so the handle stays powerless.
+static int32_t ata_smart(HANDLE h, BYTE page, uint8_t *out, size_t cap, uint32_t *got, uint32_t *error) {
+    SENDCMDINPARAMS in = { .cBufferSize = READ_ATTRIBUTE_BUFFER_SIZE, .irDriveRegs = {
+        .bFeaturesReg = page, .bSectorCountReg = 1, .bSectorNumberReg = 1,
+        .bCylLowReg = SMART_CYL_LOW, .bCylHighReg = SMART_CYL_HI, .bDriveHeadReg = 0xA0, .bCommandReg = SMART_CMD } };
+    return run(h, SMART_RCV_DRIVE_DATA_EX, &in, sizeof(in), out, cap, got, error);
+}
+
 // Sends one allowlisted read-only query. `arg` is the USB port or the NVMe namespace, otherwise ignored.
 int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size_t cap, uint32_t *got, uint32_t *error) {
     *got = 0;
@@ -226,6 +239,8 @@ int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size
         in.SupportedUsbProtocols.Usb300 = 1;
         return run(h, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, &in, sizeof(in), out, cap, got, error);
     }
+    case OP_ATA_SMART_DATA:       return ata_smart(h, READ_ATTRIBUTES, out, cap, got, error);
+    case OP_ATA_SMART_THRESHOLDS: return ata_smart(h, READ_THRESHOLDS, out, cap, got, error);
     default:
         *error = ERROR_NOT_SUPPORTED;
         return 0;
