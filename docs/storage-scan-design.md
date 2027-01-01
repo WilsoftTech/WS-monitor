@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved, not yet run on a real disk.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. One quick scan of a real disk has finished; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -68,7 +68,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | **Not done.** Needs consent at the Windows prompt |
+| Live test | Quick scan done on one disk. The rest is listed under "Still open" |
 
 ## Test results
 
@@ -89,9 +89,25 @@ The real launcher and the real helper code were run against each other with Addr
 
 The real helper refused four malformed command lines, and ended without opening a disk when no pipe was waiting. Blood tests cover arguments, headers, records, limits, the worker and the wording.
 
+### Live quick scan, 2027-01-01
+
+Started by the user from the desktop app, with consent at the Windows prompt. The figures were read from the app window afterwards.
+
+| Item | Result |
+|---|---|
+| Disk | Verbatim Vi550 S3 SATA SSD in a USB enclosure, 953.87 GiB |
+| Blocks | 4,096 of 4,096 read, 4.00 GiB |
+| Unreadable or unanswered | None |
+| Slowest block | 46 ms |
+| Windows log | No disk errors between the start of the app (15:15:22) and the check after the scan (15:18:37) |
+| Health reading through the same launcher | Worked in the same session |
+
+The duration was not recorded. The scan sampled about 0.4% of the disk, so it says little about the rest.
+
+**This disk has a connection problem that the scan did not show.** Windows logged paging errors on disk 1, this disk's number earlier the same day, at 15:14:40, before the app started. Earlier that day it logged lost writes on this volume. A clean scan does not rule out a fault in the cable, port or enclosure.
+
 ## Still open
 
-1. Live scans with consent: first the USB stick, then a healthy disk.
-2. A live health reading, because the launcher code it shares was reorganised.
-3. Unplugging a disk during a scan, and a disk with real errors.
-4. The computer may go to sleep during a long full scan. Nothing prevents that yet.
+1. Live: Stop during a scan, a full scan, and scans of the USB stick and the NVMe disk.
+2. Unplugging a disk during a scan, and a disk with real errors.
+3. The computer may go to sleep during a long full scan. Nothing prevents that yet.

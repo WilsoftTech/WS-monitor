@@ -36,6 +36,7 @@ A flash drive has no separate bridge. Here the status only means that the device
 | Temperature | Bridge restricted (error 1117) |
 | Failure prediction, ATA S.M.A.R.T., NVMe health | Bridge restricted (error 1) |
 | ATA S.M.A.R.T. as administrator | Supported through the elevated helper. Matches smartctl 7.5 |
+| Surface scan as administrator | Quick scan works. Full scan not tested |
 
 The firmware shown above (0157) comes from the enclosure. The drive itself reports H221215a. The app labels the first as given by the enclosure, and shows the second after S.M.A.R.T. data is read.
 
