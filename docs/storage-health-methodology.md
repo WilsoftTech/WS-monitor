@@ -6,7 +6,7 @@ How the Storage page decides what to say about a disk. The rules are in `storage
 
 ## Principles
 
-1. Limits come from the drive or from the NVMe standard. None is invented here, and there is no health percentage.
+1. The verdict uses limits from the drive or from the NVMe standard. None is invented here. The health percentage is separate; see below.
 2. Every warning names the reading that caused it.
 3. No reading means "Health not known". It is never shown as healthy or as a fault.
 4. Indicators that the drive does not report are listed next to the verdict.
@@ -41,7 +41,36 @@ In `storage/smart.blood`, tested in `storage/smart_tests.blood`.
 | Any attribute was at or below its limit in the past | Needs attention |
 | None of the above, and the drive gave a result or at least one usable limit | Healthy |
 
-Raw numbers are shown but never judged, because their meaning differs between makers. This includes reallocated and pending sectors, so a drive can show some of these and still be "Healthy". Temperature is the lowest byte of attribute 194, a common convention.
+Raw numbers never change the verdict, because their meaning differs between makers. This includes reallocated and pending sectors, so a drive can show some of these and still be "Healthy". They do lower the percentage, and the page then says that problems were counted. Temperature is the lowest byte of attribute 194, a common convention.
+
+## Health percentage
+
+In `storage/condition.blood`, tested in `storage/condition_tests.blood`. It follows the default method that Hard Disk Sentinel [publishes](https://hdsentinel.com/help/en/52_cond.html). The weights are that vendor's choice, not a standard. The percentage is an estimate shown with the verdict, and never changes it.
+
+**ATA.** Start at 100% and multiply by (100% − penalty) for each attribute below. The penalty is the count, taken from the lowest 16 bits of the raw number, times the weight, up to the maximum.
+
+| Attribute | Weight | Maximum |
+|---|---|---|
+| 5 Reallocated sectors | 1% | 70% |
+| 7 Seek errors | 0.5% | 20% |
+| 10 Spin retries | 3% | 60% |
+| 196 Reallocation events | 0.6% | 30% |
+| 197 Pending sectors | 0.6% | 48% |
+| 198 Offline uncorrectable sectors | 1% | 70% |
+
+With no problems counted, a solid state drive shows its own wear value instead: the lowest of attributes 173, 177, 202, 231 and 233. **NVMe:** the lower of spare capacity and endurance left. Sentinel's [SSD page](https://www.hdsentinel.com/ssd_case_health_decrease_wearout.php) names both values. That it uses the lower one comes from a search summary of its forum, not from a page that was read.
+
+The published method leaves some cases open. These are Wilsoft's choices, so the result can differ from Sentinel's:
+
+- With both problems and wear, the lower figure counts.
+- A seek error number above 65,535 is ignored, because some makers pack a seek total into it.
+- Attribute 169 is not used for wear, because on some drives its value stays at 100 while only the raw number falls.
+- Wear is read only when the drive identifies itself as solid state. The same numbers mean other things on mechanical disks.
+- A wear value of 0 or above 100 is unclear. Without counted problems there is then no percentage.
+- NVMe data errors do not lower the percentage. They change the verdict.
+- Results are rounded down, so 100% means that nothing was deducted.
+
+Disks without health data have no percentage.
 
 ## Shown, but not judged (NVMe)
 
@@ -84,6 +113,7 @@ While the Storage page is open, the app also asks Windows every 60 seconds wheth
 
 ## Validation
 
+- The percentage gives 98% and 95% for Sentinel's two published default-method results. It was not compared with the Sentinel program itself. On the NVMe SSD it shows 100% (spare 100%, endurance used 0%). It has not yet been seen live on a SATA disk, and lowered percentages were tested with invented data only.
 - Live checks on one NVMe SSD: the temperature agrees with a separate Windows query within 3 °C, and lifetime counters do not go backwards between two readings.
 - Windows also reports that SSD as healthy.
 - Sleep was tested with one USB stick on battery. With the Storage page open, Windows turned the stick off after about two minutes, the page showed it as asleep, and the app neither accessed the stick nor woke it. No mechanical disk was available.

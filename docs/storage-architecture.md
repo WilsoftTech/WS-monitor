@@ -21,6 +21,7 @@ storage/bytes.blood          bounds-checked readers used by every parser
 storage/query.blood          one outcome type: reading, refusal or bad reply
 storage/discovery.blood      joins disks, partitions, volumes and USB ports
 storage/health.blood         health verdict and repeated NVMe readings
+storage/condition.blood      health percentage, after the method Hard Disk Sentinel publishes
 storage/identity.blood       decides whether two sightings are the same disk
 storage/changes.blood        change history and event debounce
     │

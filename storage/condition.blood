@@ -1,0 +1,114 @@
+namespace wilsoft_storage
+
+// The health percentage. It follows the method that Hard Disk Sentinel publishes, with its default weights:
+// https://hdsentinel.com/help/en/52_cond.html. The weights are that vendor's choice, not a standard, so the
+// percentage stands next to the verdict and never replaces it. See docs/storage-health-methodology.md.
+
+@derive(Copy, Eq)
+pub enum ConditionBasis {
+    /// The lower of spare capacity and endurance left.
+    SpareAndEndurance
+    Endurance
+    /// Problem counts lowered it.
+    Problems
+    /// No problem counts. The drive's own wear value decides.
+    Wear { id: u8 }
+    /// No problem counts on a mechanical disk.
+    NoProblems
+    /// No problem counts, and nothing usable about wear.
+    NoProblemsWearUnknown
+}
+
+pub struct DiskCondition {
+    /// 0 to 100, rounded down, so that 100 means nothing was deducted.
+    pub percent: u64
+    pub basis: ConditionBasis
+    /// Attributes that lowered it, with their counts.
+    pub reasons: Vec<str>
+}
+
+/// Penalty for each counted problem and the most one attribute can take away, both in tenths of a percent.
+@derive(Copy)
+priv struct ProblemWeight {
+    id: u8
+    each: u64
+    most: u64
+}
+
+priv fn problem_weight(id: u8) -> Option<ProblemWeight> {
+    match id {
+        5 => .Some(ProblemWeight { id: 5, each: 10, most: 700 })
+        7 => .Some(ProblemWeight { id: 7, each: 5, most: 200 })
+        10 => .Some(ProblemWeight { id: 10, each: 30, most: 600 })
+        196 => .Some(ProblemWeight { id: 196, each: 6, most: 300 })
+        197 => .Some(ProblemWeight { id: 197, each: 6, most: 480 })
+        198 => .Some(ProblemWeight { id: 198, each: 10, most: 700 })
+        _ => .None
+    }
+}
+
+/// Large enough that six multiplications by a tenth of a percent lose nothing that shows.
+priv const FULL: u64 = 1_000_000_000_000_000
+
+/// Attribute 169 is left out: on some drives its value stays at 100 while only the raw number falls.
+priv fn is_wear_attribute(id: u8) -> bool { id == 173 || id == 177 || id == 202 || id == 231 || id == 233 }
+
+/// `.None` when the drive reports nothing the percentage could be based on.
+pub fn smart_condition(r: SmartReport) -> Option<DiskCondition> {
+    let left = FULL
+    let counted = false
+    let reasons: Vec<str> = []
+    let wear: Option<SmartAttribute> = .None
+    let wear_unusable = false
+    for a in r.attributes {
+        if problem_weight(a.id) is .Some(w) {
+            // Some makers pack a seek total into this number, which would look like thousands of errors.
+            if a.id == 7 && a.raw > 0xFFFF { continue }
+            counted = true
+            let count = a.raw & 0xFFFF
+            if count == 0 { continue }
+            left = left / 1000 * (1000 - std.num.min(count * w.each, w.most))
+            reasons.push("${a.name} ($count)")
+        }
+        // On mechanical disks the same numbers can mean something else, such as a temperature.
+        if r.rotation == Rotation.SolidState && is_wear_attribute(a.id) {
+            if a.current == 0 || a.current > 100 { wear_unusable = true; continue }
+            if wear is .Some(old) && old.current <= a.current { continue }
+            wear = .Some(a.clone())
+        }
+    }
+    let percent = left / (FULL / 100)
+    if wear is .Some(a) {
+        // The method does not say how to combine the two, so the lower one counts.
+        if reasons.len() == 0 || a.current.to_u64() < percent {
+            return .Some(DiskCondition { percent: a.current.to_u64(), basis: .Wear { id: a.id }, reasons: reasons })
+        }
+    }
+    if reasons.len() > 0 { return .Some(DiskCondition { percent: percent, basis: .Problems, reasons: reasons }) }
+    // A wear value of zero could mean "worn out" or "not used", so 100% would be a guess.
+    if !counted || (wear_unusable && wear is .None) { return .None }
+    .Some(DiskCondition { percent: 100, basis: if r.rotation is .Rpm { .. } { .NoProblems } else { .NoProblemsWearUnknown }, reasons: reasons })
+}
+
+/// `.None` without a trustworthy health log.
+pub fn nvme_condition(r: NvmeReport) -> Option<DiskCondition> {
+    let .Value { value: h } = r.log else { return .None }
+    if health_log_is_blank(h) { return .None }
+    let left = 100 - std.num.min(h.percentage_used.to_u64(), 100)
+    if !spare_is_reported(h) { return .Some(DiskCondition { percent: left, basis: .Endurance, reasons: [] }) }
+    .Some(DiskCondition { percent: std.num.min(left, h.spare_pct.to_u64()), basis: .SpareAndEndurance, reasons: [] })
+}
+
+/// What the percentage is based on, and what it leaves out.
+pub fn condition_label(c: DiskCondition) -> str {
+    let lowered = if c.reasons.len() > 0 { " Problems counted by the drive: ${std.text.join(c.reasons, ", ")}." } else { "" }
+    let what = match c.basis {
+        ConditionBasis.SpareAndEndurance => "The lower of spare capacity and rated endurance left."
+        ConditionBasis.Endurance => "Rated endurance left. This drive does not report spare capacity."
+        ConditionBasis.Problems => "Lowered for problems such as bad sectors."
+        ConditionBasis.Wear { id } => "The drive's own wear value (attribute $id)."
+        ConditionBasis.NoProblems => "The drive has counted no bad sectors, seek problems or spin problems."
+        ConditionBasis.NoProblemsWearUnknown => "The drive has counted no bad sectors. Its wear is not known, so the percentage leaves that out."
+    }
+    "$what$lowered"
+}

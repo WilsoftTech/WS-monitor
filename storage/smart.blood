@@ -21,6 +21,8 @@ pub struct SmartReport {
     pub limits: Vec<SmartThreshold>
     /// The drive's own firmware version, or empty. A USB enclosure may give Windows a different one.
     pub firmware: str
+    /// From the drive itself. It decides how wear attributes are read.
+    pub rotation: Rotation
 }
 
 pub enum SmartOutcome {
@@ -81,12 +83,16 @@ priv fn helper_outcome(b: [u8], disk: u32, fingerprint: str) -> SmartOutcome fai
     if command_ok(b, 1)? { attributes = parse_smart_data(b[1856..2368]) catch { ParseError.BadChecksum | ParseError.BadSignature | ParseError.Truncated { .. } | ParseError.BadLength { .. } => [] } }
     if command_ok(b, 2)? { limits = parse_smart_thresholds(b[2368..2880]) catch { ParseError.BadChecksum | ParseError.BadSignature | ParseError.Truncated { .. } | ParseError.BadLength { .. } => [] } }
     let firmware = ""
-    // Only the version is kept from this page, which also holds the serial number.
-    if command_ok(b, 0)? && (try parse_ata_identify(b[1344..1856])) is .Ok(id) { firmware = id.firmware.clone() }
+    let rotation: Rotation = .NotReported
+    // Only the version and the kind of disk are kept from this page, which also holds the serial number.
+    if command_ok(b, 0)? && (try parse_ata_identify(b[1344..1856])) is .Ok(id) {
+        firmware = id.firmware.clone()
+        rotation = id.rotation
+    }
     let status: DriveStatus = if read_u32(b, 40)? == 0 { parse_smart_status(b[2880..2912]) } else { .NotReported }
     // An enclosure that ignores the commands returns zeros, which pass the checksum but hold nothing.
     if attributes.len() == 0 && status == DriveStatus.NotReported { return .NoData }
-    .Read { report: SmartReport { status: status, attributes: attributes, limits: limits, firmware: firmware } }
+    .Read { report: SmartReport { status: status, attributes: attributes, limits: limits, firmware: firmware, rotation: rotation } }
 }
 
 pub fn judge_smart(r: SmartReport) -> HealthVerdict {

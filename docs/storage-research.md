@@ -37,7 +37,7 @@ Phase S01, 2027-01-01. Evidence levels used below: **source** (repository or ven
 
 - **Position in every block.** F3 stores the block's own offset in the block and derives the rest from it. Reading back a valid pattern with the wrong offset proves that addresses wrap, which ordinary corruption does not. It also salts the sequence so that a drive cannot infer it. Phase S05 will implement this idea independently.
 - **Say how caching was handled.** DiskSpd controls Windows caching and write-through separately. Results are comparable only when both match.
-- **Explain, do not score.** A single percentage hides which problem caused it and changes with the chosen weights. Wilsoft will report separate dimensions with their evidence.
+- **Explain, do not score.** A single percentage hides which problem caused it and changes with the chosen weights. Wilsoft reports separate dimensions with their evidence. Since 2027-01-01 it also shows a percentage by request, next to the verdict and with its causes; see `storage-health-methodology.md`.
 - **Slow is not bad.** A surface map shows response time. Only a failed read is an error.
 
 ## Specifications

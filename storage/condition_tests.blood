@@ -1,0 +1,95 @@
+namespace wilsoft_storage
+
+// Invented readings. The expected percentages of the first two tests are the worked examples that
+// Hard Disk Sentinel publishes for its default method.
+
+fn counted(id: u8, raw: u64) -> SmartAttribute {
+    SmartAttribute { id: id, name: "N$id", name_source: .Conventional, prefailure: false, current: 100, worst: 100, raw: raw }
+}
+
+fn worn(id: u8, value: u8) -> SmartAttribute {
+    let a = counted(id, 577453)
+    a.current = value
+    a
+}
+
+fn condition_of(rotation: Rotation, attributes: Vec<SmartAttribute>) -> Option<DiskCondition> {
+    smart_condition(SmartReport { status: .Passed, attributes: attributes.clone(), limits: [], firmware: "", rotation: rotation })
+}
+
+fn percent_of(rotation: Rotation, attributes: Vec<SmartAttribute>) -> Option<u64> {
+    if condition_of(rotation, attributes) is .Some(c) { .Some(c.percent) } else { .None }
+}
+
+test "the published example gives 98 and then 95 percent" {
+    assert percent_of(.Rpm { value: 7200 }, [counted(5, 2)]) == .Some(98u64)
+    assert percent_of(.Rpm { value: 7200 }, [counted(5, 2), counted(197, 5)]) == .Some(95u64)
+}
+
+test "one attribute cannot take away more than its limit" {
+    assert percent_of(.Rpm { value: 7200 }, [counted(198, 512)]) == .Some(30u64)
+    let most: [(u8, u64); 6] = [(5u8, 30u64), (7u8, 80u64), (10u8, 40u64), (196u8, 70u64), (197u8, 52u64), (198u8, 30u64)]
+    for i in 0..6u64 { assert percent_of(.Rpm { value: 7200 }, [counted(most[i].0, 65535)]) == .Some(most[i].1) }
+    // 0.3 * 0.8 * 0.4 * 0.7 * 0.52 * 0.3 is just over one percent.
+    assert percent_of(.Rpm { value: 7200 }, [counted(5, 65535), counted(7, 65535), counted(10, 65535), counted(196, 65535), counted(197, 65535), counted(198, 65535)]) == .Some(1u64)
+}
+
+test "the smallest problem already keeps it below 100 percent" {
+    assert percent_of(.Rpm { value: 7200 }, [counted(197, 1)]) == .Some(99u64)
+    assert percent_of(.Rpm { value: 7200 }, [counted(5, 0), counted(197, 0)]) == .Some(100u64)
+}
+
+test "a packed seek counter is not read as errors" {
+    assert percent_of(.Rpm { value: 7200 }, [counted(5, 0), counted(7, 0x12345678)]) == .Some(100u64)
+    assert condition_of(.Rpm { value: 7200 }, [counted(7, 0x12345678)]) is .None
+}
+
+test "without problems a solid state drive shows its lowest wear value" {
+    assert condition_of(.SolidState, [counted(5, 0), worn(173, 97), worn(233, 91)]) is .Some(c) && c.percent == 91 && c.basis == ConditionBasis.Wear { id: 233 }
+    assert percent_of(.SolidState, [worn(231, 64)]) == .Some(64u64)
+}
+
+test "wear and problems give the lower percentage and keep the reasons" {
+    assert condition_of(.SolidState, [counted(5, 10), worn(231, 95)]) is .Some(c) && c.percent == 90 && c.basis == ConditionBasis.Problems
+    assert condition_of(.SolidState, [counted(5, 10), worn(231, 60)]) is .Some(c) && c.percent == 60 && c.reasons.len() == 1 && condition_label(c).contains("N5 (10)")
+}
+
+test "wear numbers mean nothing on a mechanical or unidentified disk" {
+    assert condition_of(.Rpm { value: 5400 }, [counted(5, 0), worn(231, 31)]) is .Some(c) && c.percent == 100 && c.basis == ConditionBasis.NoProblems
+    assert condition_of(.NotReported, [counted(5, 0), worn(231, 31)]) is .Some(c) && c.basis == ConditionBasis.NoProblemsWearUnknown
+}
+
+test "nothing to go by gives no percentage" {
+    assert condition_of(.SolidState, []) is .None
+    assert condition_of(.SolidState, [counted(9, 400)]) is .None
+    // Zero could mean worn out, so it must not turn into 100%.
+    assert condition_of(.SolidState, [counted(5, 0), worn(231, 0)]) is .None
+    assert condition_of(.SolidState, [counted(5, 0), worn(231, 200)]) is .None
+    assert percent_of(.SolidState, [counted(5, 1), worn(231, 0)]) == .Some(99u64)
+}
+
+fn nvme_percent(used: u8, spare: u8, limit: u8) -> Option<u64> fails { ParseError } {
+    let b = sound()
+    put_u8(mut b, 5, used)
+    put_u8(mut b, 3, spare)
+    put_u8(mut b, 4, limit)
+    if nvme_condition(report(b)?) is .Some(c) { .Some(c.percent) } else { .None }
+}
+
+test "an nvme drive shows the lower of spare and endurance left" {
+    assert nvme_percent(0, 100, 5)? == .Some(100u64)
+    assert nvme_percent(7, 100, 10)? == .Some(93u64)
+    assert nvme_percent(7, 60, 10)? == .Some(60u64)
+    assert nvme_percent(100, 100, 10)? == .Some(0u64)
+    assert nvme_percent(255, 100, 10)? == .Some(0u64)
+    // A spare figure that is not reported is left out, not counted as zero.
+    assert nvme_percent(7, 0, 0)? == .Some(93u64)
+    assert nvme_percent(7, 101, 10)? == .Some(93u64)
+}
+
+test "an nvme drive without a usable log has no percentage" {
+    let r = report(sound())?
+    r.log = .Refused { win32: 1 }
+    assert nvme_condition(r) is .None
+    assert nvme_condition(report(zeros(512))?) is .None
+}

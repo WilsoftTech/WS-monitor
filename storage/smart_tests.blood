@@ -106,7 +106,9 @@ test "the drive's own firmware version comes from its identify page" {
     let b = helper_reply()
     assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware.is_empty()
     put_text(mut b, 1344 + 46, "WF10")
-    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware == "FW01"
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware == "FW01" && report.rotation == Rotation.NotReported
+    b.put_u16_le(1344 + 434, 1)
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.rotation == Rotation.SolidState
     // A damaged page or a failed command costs only the version.
     let damaged = b.clone()
     put_u8(mut damaged, 1344 + 510, 0xA5)
@@ -125,7 +127,7 @@ test "the drive status needs an exact pattern" {
 
 fn smart_level(status: DriveStatus, flags: u16, current: u8, worst: u8, limit: u8) -> DiskHealth fails { ParseError } {
     let a = parse_smart_data(smart_page(5, flags, current, worst).view_of())?
-    judge_smart(SmartReport { status: status, attributes: a, limits: [SmartThreshold { id: 5, threshold: limit }], firmware: "" }).level
+    judge_smart(SmartReport { status: status, attributes: a, limits: [SmartThreshold { id: 5, threshold: limit }], firmware: "", rotation: .NotReported }).level
 }
 
 test "ata rules follow the drive's own limits" {
@@ -142,7 +144,7 @@ test "temperature uses the low byte and drops impossible values" {
     let b = zeros(512)
     put_attribute(mut b, 0, 194, 0x22, 26, 26, 0x000C001A)
     fix_checksum(mut b)
-    let r = SmartReport { status: .Passed, attributes: parse_smart_data(b.view_of())?, limits: [], firmware: "" }
+    let r = SmartReport { status: .Passed, attributes: parse_smart_data(b.view_of())?, limits: [], firmware: "", rotation: .NotReported }
     assert smart_temperature(r) == .Some(26i32)
     put_attribute(mut b, 0, 194, 0x22, 26, 26, 0xFF)
     fix_checksum(mut b)

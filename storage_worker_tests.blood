@@ -294,9 +294,17 @@ test "firmware behind a usb enclosure is not presented as the drive's" {
     assert firmware_rows(s, d, "1") == [("Firmware", "1")]
     d.identity = .Value { value: wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Disk", firmware: "1", serial: "SN-1", bus: .Usb, removable: false } }
     assert firmware_rows(s, d, "1") == [("Firmware given by USB enclosure", "1"), ("Drive firmware", "Read S.M.A.R.T. data to see it")]
-    let report = wilsoft_storage.SmartReport { status: .Passed, attributes: [], limits: [], firmware: "FW01" }
+    let report = wilsoft_storage.SmartReport { status: .Passed, attributes: [], limits: [], firmware: "FW01", rotation: .NotReported }
     s.smart.push(SmartAnswer { path: "p1", fingerprint: d.id.fingerprint.clone(), at_ns: 1, result: .Answer { outcome: .Read { report: report } } })
     assert firmware_rows(s, d, "") == [("Firmware given by USB enclosure", "Not reported"), ("Drive firmware", "FW01")]
     d.identity = .Value { value: wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Disk", firmware: "1", serial: "SN-1", bus: .Sata, removable: false } }
     assert firmware_rows(s, d, "1") == [("Firmware", "1")]
+}
+
+test "a percentage is shown with the verdict and never alone" {
+    let c = wilsoft_storage.DiskCondition { percent: 93, basis: .Endurance, reasons: [] }
+    assert verdict_label(.Healthy, .Some(c.clone())) == "Healthy, 93%"
+    assert verdict_label(.Critical, .Some(c.clone())) == "Serious warning, 93%"
+    assert verdict_label(.Healthy, .None) == "Healthy"
+    assert verdict_label(.Unknown, .Some(c)) == "Health not known"
 }

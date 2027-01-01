@@ -75,16 +75,22 @@ priv fn disk_health_color(p: Palette, h: wilsoft_storage.DiskHealth) -> ui.Color
     }
 }
 
-/// One line for a disk card, such as "Healthy, 41 °C".
+/// "Healthy, 93%", or the verdict alone when there is no percentage.
+pub fn verdict_label(level: wilsoft_storage.DiskHealth, c: Option<wilsoft_storage.DiskCondition>) -> str {
+    let label = wilsoft_storage.disk_health_label(level)
+    if level != wilsoft_storage.DiskHealth.Unknown && c is .Some(x) { "$label, ${x.percent}%" } else { label }
+}
+
+/// One line for a disk card, such as "Healthy, 93%, 41 °C".
 pub fn health_summary(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> str {
     let .Some(r) = d.nvme else {
         if s.smart_answer(d.id.path) is .Some(a) && a.result is .Answer { outcome } && outcome is .Read { report } {
-            let found = wilsoft_storage.disk_health_label(wilsoft_storage.judge_smart(report).level)
+            let found = verdict_label(wilsoft_storage.judge_smart(report).level, wilsoft_storage.smart_condition(report))
             return if wilsoft_storage.smart_temperature(report) is .Some(t) { "$found, $t °C when last read" } else { found }
         }
         return "Health not checked"
     }
-    let label = wilsoft_storage.disk_health_label(wilsoft_storage.judge_nvme(r).level)
+    let label = verdict_label(wilsoft_storage.judge_nvme(r).level, wilsoft_storage.nvme_condition(r))
     if r.log is .Value { value: h } && h.temperature_c is .Some(t) { "$label, $t °C" } else { label }
 }
 
@@ -112,12 +118,22 @@ pub fn endurance_label(used: u8) -> str { if used == 255 { "255% or more" } else
 
 priv fn limit_label(t: Option<i32>) -> str { if t is .Some(c) { "$c °C" } else { "Not reported" } }
 
-priv fn draw_verdict(p: Palette, verdict: wilsoft_storage.HealthVerdict, mut v: ui.View<AppMsg>) {
+priv fn draw_verdict(p: Palette, verdict: wilsoft_storage.HealthVerdict, condition: Option<wilsoft_storage.DiskCondition>, mut v: ui.View<AppMsg>) {
     status_chip(p, mut v, "verdict", wilsoft_storage.disk_health_label(verdict.level), disk_health_color(p, verdict.level))
     if verdict.level == wilsoft_storage.DiskHealth.Unknown { return }
     if verdict.level == wilsoft_storage.DiskHealth.Critical { note(p, mut v, "backup", "Back up the files on this disk now.") }
     for i in 0..verdict.findings.len() { note(p, mut v, "finding_$i", verdict.findings[i].text) }
-    if verdict.level == wilsoft_storage.DiskHealth.Healthy { note(p, mut v, "fine", "None of the indicators this drive reports shows a warning. Drives can still fail without one.") }
+    let counted = condition is .Some(c) && c.reasons.len() > 0
+    if verdict.level == wilsoft_storage.DiskHealth.Healthy { note(p, mut v, "fine", if counted { "The drive has not reached any of its own limits, but it has counted problems. Keep a backup and watch whether they grow." } else { "None of the indicators this drive reports shows a warning. Drives can still fail without one." }) }
+    if condition is .Some(c) {
+        let big = v.style(style_mono(32.0, p.text))
+        v.text("percent", "${c.percent}%", big)
+        progress_bar(p, mut v, "percent_bar", c.percent.to_f64() / 100.0, if counted && verdict.level == wilsoft_storage.DiskHealth.Healthy { p.warning } else { disk_health_color(p, verdict.level) })
+        note(p, mut v, "percent_basis", "${wilsoft_storage.condition_label(c)} An estimate, not a failure date.")
+        if verdict.findings.len() > 0 { note(p, mut v, "percent_apart", "The percentage may not reflect the warnings above. Go by the warnings.") }
+    } else {
+        note(p, mut v, "percent_none", "No percentage, because this drive does not report enough to calculate one.")
+    }
     if verdict.missing.len() > 0 { note(p, mut v, "missing", "Not reported by this drive: ${std.text.join(verdict.missing, ", ")}.") }
 }
 
@@ -155,11 +171,11 @@ priv fn draw_smart(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut
     if s.storage.smart_answer(d.id.path) is .Some(a) {
         if smart_problem(a.result) is .Some(text) { note(p, mut v, "problem", text) }
         if a.result is .Answer { outcome } && outcome is .Read { report } {
-            draw_verdict(p, wilsoft_storage.judge_smart(report), mut v)
+            draw_verdict(p, wilsoft_storage.judge_smart(report), wilsoft_storage.smart_condition(report), mut v)
             kv_row(p, mut v, "status", "The drive's own result", drive_status_label(report.status))
             kv_row(p, mut v, "temp", "Temperature", limit_label(wilsoft_storage.smart_temperature(report)))
             for x in report.attributes { kv_row(p, mut v, "attr_${x.id}", "${x.id}  ${x.name}", smart_row_label(x, report.limits)) }
-            note(p, mut v, "explain", "Values fall towards the limit as a part wears. Names and raw numbers are not standardised and differ between makers, so raw numbers do not affect the verdict.")
+            note(p, mut v, "explain", "Values fall towards the limit as a part wears. Names and raw numbers are not standardised and differ between makers, so raw numbers do not affect the verdict. A few error counts lower the percentage.")
         }
         note(p, mut v, "age", "${if smart_problem(a.result) is .Some(_) { "Tried" } else { "Read" }} ${ago_label(s.now_ns, a.at_ns)}. Not repeated automatically.")
     } else if !here {
@@ -213,7 +229,7 @@ priv fn draw_health(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mu
             return
         }
         let verdict = wilsoft_storage.judge_nvme(r)
-        draw_verdict(p, verdict, mut v)
+        draw_verdict(p, verdict, wilsoft_storage.nvme_condition(r), mut v)
         match r.log {
             wilsoft_storage.Reply.Value { value: h } => {
                 if verdict.level == wilsoft_storage.DiskHealth.Unknown {
