@@ -74,10 +74,16 @@ priv fn ScanControl.stopping(c: ScanControl) -> bool { c.stop.load(std.sync.Orde
 
 priv fn ScanControl.unwanted(c: ScanControl) -> bool { c.stopping() || c.cancelled.load(std.sync.Ordering.Acquire) != 0 }
 
+/// A report with the time it was made. The window may take it much later: it does nothing while the screen is off.
+pub struct ScanUpdate {
+    pub report: ScanReport
+    pub at_ns: u64
+}
+
 /// What the window and the scan task share.
 pub struct ScanLink {
     pub asks: std.sync.Channel<ScanRequest>
-    pub updates: std.sync.Channel<ScanReport>
+    pub updates: std.sync.Channel<ScanUpdate>
     pub ctl: ScanControl
 }
 
@@ -105,12 +111,14 @@ pub fn run_scan_worker(l: ScanLink) needs { ElevatedScanner, std.tasks.Tasks } {
 }
 
 /// Runs one scan to its end and returns the last report.
-pub fn run_scan(r: ScanRequest, l: ScanLink) -> ScanReport needs { ElevatedScanner } {
+pub fn run_scan(r: ScanRequest, l: ScanLink) -> ScanUpdate needs { ElevatedScanner } {
     let opened = try ElevatedScanner.open(r.disk, r.mode == wilsoft_storage.ScanMode.Full)
     match opened {
-        .Err(e) => .NotStarted { why: e.why }
+        .Err(e) => ScanUpdate { report: .NotStarted { why: e.why }, at_ns: std.perf.now_ns() }
         .Ok(scan) => {
-            let last = follow_scan(scan, r, l)
+            let report = follow_scan(scan, r, l)
+            // Before the close: that lets the computer sleep.
+            let last = ScanUpdate { report: report, at_ns: std.perf.now_ns() }
             ElevatedScanner.close(scan)
             last
         }
@@ -165,7 +173,7 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
             if now_ns - told_ns >= SCAN_REPORT_NS {
                 told_ns = now_ns
                 // A picture that does not fit in the queue is replaced by the next one.
-                let _ = l.updates.try_send(.Map { state: s.clone() }).is_ok()
+                let _ = l.updates.try_send(ScanUpdate { report: .Map { state: s.clone() }, at_ns: now_ns }).is_ok()
             }
             state = .Some(s)
         }
@@ -188,7 +196,7 @@ pub struct ScanView {
     pub mode: wilsoft_storage.ScanMode
     /// `.None` until the helper answers.
     pub report: Option<ScanReport>
-    /// When the last report arrived.
+    /// When the last report was made.
     pub at_ns: u64
     /// The result before this scan, until this one has a result of its own. A declined prompt must not erase it.
     pub earlier: Option<KeptScan>
@@ -246,11 +254,12 @@ pub fn StorageState.abandon_scan(mut s: StorageState) {
     }
 }
 
-pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport, now_ns: u64) {
+/// `at_ns` is when the report was made, not when it is taken here.
+pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport, at_ns: u64) {
     if s.scans.len() == 0 { return }
     let i = s.scans.len() - 1
     if r is .Map { .. } { s.scans[i].earlier = .None }
-    s.scans[i].at_ns = now_ns
+    s.scans[i].at_ns = at_ns
     s.scans[i].report = .Some(r)
 }
 

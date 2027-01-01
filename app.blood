@@ -270,7 +270,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
                     while disks.try_recv() is .Ok(update) { app_ingest_storage(mut s, move update) }
                     while answers.try_recv() is .Ok(answer) { s.storage.finish_smart(move answer) }
-                    while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(move update, std.perf.now_ns()) }
+                    while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(update.report.clone(), update.at_ns) }
                     disk_ctl.set_viewing(s.active_nav == NavSection.Storage)
                     if s.storage.drives_changed(s.telemetry.volumes) { disk_ctl.request_refresh() }
                     s.now_ns = std.perf.now_ns()

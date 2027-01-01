@@ -76,10 +76,11 @@ fn scan_state() -> StorageState {
 
 struct ScanTrial {
     last: ScanReport
+    ended_ns: u64
     closes: u32
 }
 
-fn run_scripted(bytes: Vec<u8>, piece: u64, quiet: bool, at: std.sync.Atomic<u64>, closed: std.sync.Atomic<u32>, request: ScanRequest, l: ScanLink) -> ScanReport {
+fn run_scripted(bytes: Vec<u8>, piece: u64, quiet: bool, at: std.sync.Atomic<u64>, closed: std.sync.Atomic<u32>, request: ScanRequest, l: ScanLink) -> ScanUpdate {
     provide { ScriptedScanner(bytes.clone(), piece, quiet, at, closed) } { run_scan(request, l) }
 }
 
@@ -93,7 +94,7 @@ fn try_scan(disk: u32, bytes: Vec<u8>, piece: u64, quiet: bool, cancel: bool) ->
     let at: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let last = run_scripted(bytes, piece, quiet, at, closed, request, l)
     ScanLink.release(move l)
-    ScanTrial { last: last, closes: closed.load(std.sync.Ordering.Acquire) }
+    ScanTrial { last: last.report.clone(), ended_ns: last.at_ns, closes: closed.load(std.sync.Ordering.Acquire) }
 }
 
 test "a scan is understood however its bytes are split" {
@@ -121,6 +122,14 @@ test "every ended scan carries its duration" {
     let lost = try_scan(1, scan_bytes(8, 99, 0), 31, false, false)
     let spent = std.perf.now_ns() - before
     for r in [finished.last, lost.last] { assert r is .Map { state } && state.elapsed_ns > 0 && state.elapsed_ns <= spent }
+}
+
+test "every ended scan carries the time it ended" {
+    let before = std.perf.now_ns()
+    let finished = try_scan(1, scan_bytes(SCAN_BLOCKS, 99, 0), 4096, true, false)
+    let declined = try_scan(99, [], 1, true, false)
+    let after = std.perf.now_ns()
+    assert before < finished.ended_ns && finished.ended_ns <= declined.ended_ns && declined.ended_ns <= after
 }
 
 test "a scan that never starts says why and blames no disk" {
@@ -259,12 +268,13 @@ test "the scan task delivers a last report and stops" {
 
 fn wait_for_scan(l: ScanLink) -> bool needs { std.tasks.Tasks } {
     let ended = false
+    let began = std.perf.now_ns()
     provide { ScriptedScanner(scan_bytes(SCAN_BLOCKS, 99, 0), 64, true, std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u32)) } {
         scope {
             let worker = fork { run_scan_worker(l) }
             for i in 0..50u64 {
                 let _ = i
-                if l.updates.recv_timeout(5_000_000_000) is .Ok(r) { if scan_report_ended(r) { ended = r is .Map { state } && state.stop == wilsoft_storage.ScanStop.Finished; break } } else { break }
+                if l.updates.recv_timeout(5_000_000_000) is .Ok(u) { if scan_report_ended(u.report) { ended = u.at_ns > began && u.report is .Map { state } && state.stop == wilsoft_storage.ScanStop.Finished; break } } else { break }
             }
             l.ctl.request_stop()
             std.tasks.Task.join_ok(move worker)

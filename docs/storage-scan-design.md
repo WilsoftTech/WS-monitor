@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. Two quick scans and two full scans of real disks have finished, another was stopped by the user, and in another the disk was unplugged. One fault in the displayed end time is open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. Two quick scans and two full scans of real disks have finished, another was stopped by the user, and in another the disk was unplugged.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -82,7 +82,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | Quick scan done on two disks, full scan on two, Stop and unplugging on one. The rest is listed under "Still open" |
+| Live test | Quick scan done on two disks, full scan on two, Stop and unplugging on one. The rest is listed under "Not tested" |
 
 ## Test results
 
@@ -233,13 +233,10 @@ Started by the user from the desktop app, and read from the app window afterward
 
 In the 14 earlier standby periods that day, all on battery, Windows slept within 28 s of the screen turning off. The long wait fits the app's request holding until the scan ended at 18:33:08. That end time is a conclusion from the log; the app did not record it.
 
-This test showed a fault: the page said the scan ended 26 s before the check, about 18:37:35, which is after the computer woke. The end is stamped when the window handles the result, and that waited until the computer woke. The time taken is measured by the scan itself and is not affected.
+This test showed a fault: the page said the scan ended 26 s before the check, about 18:37:35, which is after the computer woke. The end was stamped when the window handled the result, and that waited until the computer woke. The time taken is measured by the scan itself and is not affected. The scan now records its own end time, before it lets the computer sleep. This was checked by tests, not by another live scan with the screen off.
 
 ## Not tested
 
 - **A disk with real errors.** None was available. Unreadable and unanswered blocks were tested only with invented replies, and in the launcher harness with a file in place of a disk.
 - **Sleep in the middle of a scan**, after closing the lid, choosing Sleep, or a scan on battery that runs more than 5 minutes past the sleep time.
-
-## Still open
-
-1. "Ended … ago" is wrong when a scan ends while the screen is off. The scan should record its own end time.
+- **The corrected end time** in a live scan that ends with the screen off.
