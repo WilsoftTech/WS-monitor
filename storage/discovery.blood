@@ -24,6 +24,8 @@ pub struct PhysicalDisk {
     pub layout: Reply<DriveLayout>
     /// `.None` when the disk is not on USB or its port could not be found.
     pub usb: Option<UsbConnection>
+    /// Health readings, for disks Windows sees as NVMe.
+    pub nvme: Option<NvmeReport>
 }
 
 pub struct StorageVolume {
@@ -152,6 +154,7 @@ priv fn read_disk(path: [u16]) -> PhysicalDisk needs { StorageDevice } {
         rotating: .Refused { win32: win32 }
         layout: .Refused { win32: win32 }
         usb: .None
+        nvme: .None
     } }
     defer close_device(move h)
     // One handle answers everything, so the readings cannot come from two different devices.
@@ -160,8 +163,10 @@ priv fn read_disk(path: [u16]) -> PhysicalDisk needs { StorageDevice } {
     let number = ask_device(h, .Number, { b => try parse_device_number(b) })
     let id = unknown_identity(text)
     let on_usb = false
+    let on_nvme = false
     if identity is .Value { value: d } {
         on_usb = d.bus is .Usb
+        on_nvme = d.bus is .Nvme
         if geometry is .Value { value: g } { id = disk_identity(text, d, g.capacity_bytes) }
     }
     PhysicalDisk {
@@ -173,6 +178,7 @@ priv fn read_disk(path: [u16]) -> PhysicalDisk needs { StorageDevice } {
         rotating: ask_device(h, .SeekPenalty, { b => try parse_seek_penalty(b) })
         layout: ask_device(h, .Layout, { b => try parse_layout(b) })
         usb: if on_usb { read_usb(path) } else { .None }
+        nvme: if on_nvme { .Some(read_nvme_report(h, path)) } else { .None }
     }
 }
 

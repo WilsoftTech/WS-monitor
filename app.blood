@@ -229,6 +229,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                 AppMsg.Tick => {
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
                     while disks.try_recv() is .Ok(update) { s.storage.ingest(move update) }
+                    disk_ctl.set_viewing(s.active_nav == NavSection.Storage)
                     if s.storage.drives_changed(s.telemetry.volumes) { disk_ctl.request_refresh() }
                     s.now_ns = std.perf.now_ns()
                     s.dropped = ctl.dropped_batches()
@@ -269,7 +270,7 @@ pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: Pr
     } else {
         scope {
             let worker = fork { run_sampler(ch, ctl) }
-            let scout = fork { run_storage_worker(disks, disk_ctl) }
+            let scout = fork { run_storage_worker(disks, disk_ctl, HEALTH_INTERVAL_NS) }
             let result = window_loop(mut state, ch, ctl, disks, disk_ctl, dir)
             ctl.request_stop()
             disk_ctl.request_stop()

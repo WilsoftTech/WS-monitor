@@ -17,6 +17,7 @@ fn sample_disk(serial: str, path: str, number: u32) -> PhysicalDisk {
         rotating: .Refused { win32: 1 }
         layout: .Value { value: DriveLayout { style: .Mbr, partitions: parts } }
         usb: .None
+        nvme: .None
     }
 }
 

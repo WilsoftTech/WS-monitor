@@ -19,6 +19,7 @@ storage/bytes.blood          bounds-checked readers used by every parser
     │
 storage/query.blood          one outcome type: reading, refusal or bad reply
 storage/discovery.blood      joins disks, partitions, volumes and USB ports
+storage/health.blood         health verdict and repeated NVMe readings
 storage/identity.blood       decides whether two sightings are the same disk
 storage/changes.blood        change history and event debounce
     │
@@ -44,13 +45,14 @@ storage/probe/               read-only command-line probe
 | 128-bit counters kept whole | Converting early could overflow silently | Callers must handle "does not fit" |
 | A bad reply gives no reading | A partly parsed health log is worse than none | A device with one wrong field shows nothing for that query |
 | The notification callback only counts | Nothing crosses from a Windows thread into Blood. Everything is read again, so no event detail can be missed | One full pass per change |
+| Health is re-read only on the Storage page, and only from NVMe disks | A sleeping mechanical disk is never woken | The reading can be old until the page is opened |
 | Discovery has its own task | A stuck disk must not stop the CPU and memory readings | One more thread |
 
 ## Planned additions
 
 | Phase | Addition |
 |---|---|
-| S03 | Health rules, temperature polling, an elevated helper for ATA |
+| S03 | An elevated helper for ATA. NVMe health rules and temperature polling are done |
 | S04 | Scanner in its own worker, with a separate read-only data handle |
 | S05 | Test-file engine, behind a separate write service |
 | S06 | Benchmark engine, sharing S05's file safety |

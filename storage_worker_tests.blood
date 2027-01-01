@@ -13,6 +13,7 @@ fn stick(path: str, serial: str, number: u32) -> wilsoft_storage.PhysicalDisk {
         rotating: .Refused { win32: 1 }
         layout: .Refused { win32: 21 }
         usb: .None
+        nvme: .None
     }
 }
 
@@ -127,7 +128,7 @@ fn watch_worker(ch: std.sync.Channel<StorageUpdate>, calls: std.sync.Channel<u32
     let seen = WorkerSeen { first: 0, passes: 0, delivered: false, watching: true }
     provide { NoDevices(calls), DeafWatch } {
         scope {
-            let worker = fork { run_storage_worker(ch, ctl) }
+            let worker = fork { run_storage_worker(ch, ctl, HEALTH_INTERVAL_NS) }
             // A second pass can only begin after the first one was refused by the full queue.
             for _i in 0..2 { if calls.recv_timeout(5_000_000_000).is_ok() { seen.passes += 1 } }
             if ch.recv_timeout(5_000_000_000) is .Ok(u) && u.result is .Err(e) { seen.first = e.win32 }
@@ -168,4 +169,75 @@ test "a drive card finds its filesystem and label in the inventory" {
     }
     assert drive_note(s, "D:") == "FAT32, DATA, read-only"
     assert drive_note(s, "C:") == ""
+}
+
+/// One NVMe disk whose every query is refused. Counts full passes in `lists`.
+layer RefusingNvme(lists: std.sync.Atomic<u32>): wilsoft_storage.StorageDevice {
+    fn list(class: wilsoft_storage.DeviceClass) -> wilsoft_storage.DeviceList fails { wilsoft_storage.DeviceError } {
+        if class != wilsoft_storage.DeviceClass.Disk { return wilsoft_storage.DeviceList { paths: [], total: 0 } }
+        let _ = lists.fetch_add(1, std.sync.Ordering.Relaxed)
+        wilsoft_storage.DeviceList { paths: [[65u16, 0u16]], total: 1 }
+    }
+    fn open(path: [u16]) -> u64 fails { wilsoft_storage.DeviceError } { path[0].to_u64() }
+    fn query(raw: u64, q: wilsoft_storage.DeviceQuery) -> Vec<u8> fails { wilsoft_storage.DeviceError } {
+        let _ = raw
+        if q is .Identity {
+            // A bare descriptor: 40 bytes, no strings, bus type 17 (NVMe).
+            let b: Vec<u8> = Vec.filled(40, 0)
+            b[0] = 40
+            b[4] = 40
+            b[28] = 17
+            return b
+        }
+        fail wilsoft_storage.DeviceError { win32: 1 }
+    }
+    fn close(raw: u64) { let _ = raw }
+    fn volume_names(path: [u16]) -> wilsoft_storage.VolumeNames fails { wilsoft_storage.DeviceError } {
+        let _ = path
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+    fn usb_location(path: [u16]) -> wilsoft_storage.UsbLocation fails { wilsoft_storage.DeviceError } {
+        let _ = path
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+}
+
+/// Returns updates received while the page was hidden, then while it was open.
+fn health_worker(ch: std.sync.Channel<StorageUpdate>, lists: std.sync.Atomic<u32>) -> (u64, u64) needs { std.tasks.Tasks } {
+    let ctl = StorageControl.new()
+    let hidden: u64 = 0
+    let open: u64 = 0
+    provide { RefusingNvme(lists), DeafWatch } {
+        scope {
+            let worker = fork { run_storage_worker(ch, ctl, 1) }
+            if ch.recv_timeout(5_000_000_000).is_ok() { hidden += 1 }
+            if ch.recv_timeout(700_000_000).is_ok() { hidden += 1 }
+            ctl.set_viewing(true)
+            for _i in 0..2 { if ch.recv_timeout(5_000_000_000) is .Ok(u) && u.result is .Ok(inv) && inv.disks[0].nvme is .Some(_) { open += 1 } }
+            ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+    }
+    (hidden, open)
+}
+
+test "health is read again only while the storage page is open" {
+    let ch: std.sync.Channel<StorageUpdate> = std.sync.Channel.new(STORAGE_QUEUE)
+    let lists: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    let (hidden, open) = provide { std.tasks.PoolTasks } { health_worker(ch, lists) }
+    std.sync.Channel.release(move ch)
+    assert hidden == 1
+    assert open == 2
+    assert lists.load(std.sync.Ordering.Relaxed) == 1
+}
+
+test "health text shows gaps and limits honestly" {
+    let big = wilsoft_storage.Counter128 { lo: 0, hi: 1 }
+    assert counter_label(wilsoft_storage.Counter128 { lo: 1234567, hi: 0 }) == "1 234 567"
+    assert counter_label(wilsoft_storage.Counter128 { lo: 123, hi: 0 }) == "123"
+    assert counter_label(big) == "Too large to show"
+    assert data_moved_label(big) == "Too large to show"
+    assert data_moved_label(wilsoft_storage.Counter128 { lo: 0, hi: 0 }) == "Not reported"
+    assert endurance_label(255) == "255% or more"
+    assert health_summary(stick("p1", "SN-1", 1)) == "Health not checked"
 }

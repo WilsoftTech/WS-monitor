@@ -10,7 +10,7 @@ This is a Blood (`0.0.29`) native desktop application project developed by Wilso
 - `blood build wilsoft_monitor_gui.main -o build/wilsoft_monitor.exe` — desktop app (no console)
 - `blood build wilsoft_monitor.main -o build/wilsoft_monitor_cli.exe` — command-line diagnostics
 - `build/wilsoft_monitor_cli.exe --check` — live checks against this computer (run after changing a collector)
-- `blood build wilsoft_storage_probe.main -o build/storage_probe.exe` — read-only storage probe (`--list`, `--inventory`, `--check`, `--watch SECONDS`)
+- `blood build wilsoft_storage_probe.main -o build/storage_probe.exe` — read-only storage probe (`--list`, `--inventory`, `--health`, `--check`, `--watch SECONDS`)
 - `scripts/capture_gui.ps1` — screenshots of the app's own window for visual checks
 - `scripts/measure_gui.ps1` — startup, memory, CPU and long-session measurements
 

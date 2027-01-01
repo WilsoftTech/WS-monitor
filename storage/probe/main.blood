@@ -5,6 +5,7 @@ Usage: storage_probe <mode>
   --list    Disks, partitions, volumes and USB ports, with each diagnostic's support status
   --check   Cross-checks live replies against each other
   --inventory  Joined view of disks, partitions, volumes and USB ports
+  --health  Health verdict of each NVMe disk, with its reasons
   --watch N    Reports devices that come and go, for N seconds or until one has done both
 Add --show-serials to print serial numbers, which are hidden by default.
 This program only reads device information. It opens no device for reading or writing data.
@@ -26,14 +27,6 @@ fn hex16(v: u16) -> str {
     let b = std.bytes.Bytes.new()
     b.push_hex(v.to_u64(), 4, .Lower)
     b.into_str_lossy()
-}
-
-fn health_payload(b: [u8]) -> wilsoft_storage.NvmeHealth fails { wilsoft_storage.ParseError } {
-    wilsoft_storage.parse_nvme_health(wilsoft_storage.protocol_payload(b, 512)?.view_of())?
-}
-
-fn controller_payload(b: [u8]) -> wilsoft_storage.NvmeController fails { wilsoft_storage.ParseError } {
-    wilsoft_storage.parse_nvme_controller(wilsoft_storage.protocol_payload(b, 4096)?.view_of())?
 }
 
 fn namespace_payload(b: [u8]) -> wilsoft_storage.NvmeNamespace fails { wilsoft_storage.ParseError } {
@@ -77,7 +70,7 @@ fn print_disk(h: wilsoft_storage.DeviceHandle, serials: bool) needs { wilsoft_st
     let predict = wilsoft_storage.ask_device(h, .PredictFailure, { b => try predicted_failure(b) })
     say("    Failure prediction      ${wilsoft_storage.reply_status(predict, bus)}")?
     if predict is .Value { value: failing } { say("      predicts failure: $failing")? }
-    let health = wilsoft_storage.ask_device(h, .NvmeHealth, { b => try health_payload(b) })
+    let health = wilsoft_storage.ask_device(h, .NvmeHealth, { b => try wilsoft_storage.read_nvme_log(b) })
     say("    NVMe health log         ${wilsoft_storage.reply_status(health, bus)}")?
     if health is .Value { value: n } {
         say("      critical warning bits ${n.warnings.raw}, temperature ${celsius(n.temperature_c)}")?
@@ -86,7 +79,7 @@ fn print_disk(h: wilsoft_storage.DeviceHandle, serials: bool) needs { wilsoft_st
         say("      power-on hours ${counter(n.power_on_hours)}, power cycles ${counter(n.power_cycles)}, unsafe shutdowns ${counter(n.unsafe_shutdowns)}")?
         say("      media errors ${counter(n.media_errors)}, error log entries ${counter(n.error_log_entries)}")?
     }
-    say("    NVMe identify           ${wilsoft_storage.reply_status(wilsoft_storage.ask_device(h, .NvmeController, { b => try controller_payload(b) }), bus)}")?
+    say("    NVMe identify           ${wilsoft_storage.reply_status(wilsoft_storage.ask_device(h, .NvmeController, { b => try wilsoft_storage.read_nvme_controller(b) }), bus)}")?
     say("    ATA S.M.A.R.T.          Not tested (needs elevation, and no ATA disk was available)")?
 }
 
@@ -225,9 +218,9 @@ fn run_check() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.Devi
                 agrees = wilsoft_storage.checked_mul(ns.size_blocks, ns.block_bytes) is .Some(bytes) && bytes == capacity
             }
             t.add("disk $i: NVMe namespace size equals the Windows capacity", agrees)?
-            t.add("disk $i: controller model matches Windows", wilsoft_storage.ask_device(h, .NvmeController, { b => try controller_payload(b) }) is .Value { value: c } && c.model == model)?
+            t.add("disk $i: controller model matches Windows", wilsoft_storage.ask_device(h, .NvmeController, { b => try wilsoft_storage.read_nvme_controller(b) }) is .Value { value: c } && c.model == model)?
             let close = false
-            if wilsoft_storage.ask_device(h, .NvmeHealth, { b => try health_payload(b) }) is .Value { value: n } && wilsoft_storage.ask_device(h, .Temperature, { b => try wilsoft_storage.parse_temperature(b) }) is .Value { value: reading } {
+            if wilsoft_storage.ask_device(h, .NvmeHealth, { b => try wilsoft_storage.read_nvme_log(b) }) is .Value { value: n } && wilsoft_storage.ask_device(h, .Temperature, { b => try wilsoft_storage.parse_temperature(b) }) is .Value { value: reading } {
                 if n.temperature_c is .Some(a) && reading is .Some(b) { close = a - b.current_c <= 3 && b.current_c - a <= 3 }
             }
             t.add("disk $i: health log and Windows temperature agree within 3 C", close)?
@@ -252,6 +245,7 @@ fn run_check() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.Devi
         }
     }
     check_inventory(mut t, disks.paths.len())?
+    check_health(mut t)?
     let ms = (std.perf.now_ns() - started) / 1_000_000
     t.add("discovery finished in under 2 seconds ($ms ms)", ms < 2000)?
     say("${t.passed} passed, ${t.failed} failed, ${t.skipped} skipped")?
@@ -283,6 +277,48 @@ fn print_inventory(inv: wilsoft_storage.StorageInventory) needs { std.sys.Stdio 
 fn run_inventory() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
     print_inventory(wilsoft_storage.discover()?)?
     0u8
+}
+
+/// Uses the same rules as the desktop program.
+fn run_health() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
+    for d in wilsoft_storage.discover()?.disks {
+        say(wilsoft_storage.disk_title(d))?
+        let .Some(r) = d.nvme else {
+            say("  Not checked: health can only be read from NVMe disks so far")?
+            continue
+        }
+        let verdict = wilsoft_storage.judge_nvme(r)
+        say("  ${wilsoft_storage.disk_health_label(verdict.level)} (health log: ${wilsoft_storage.reply_status(r.log, wilsoft_storage.disk_bus(d))})")?
+        for f in verdict.findings { say("  ${wilsoft_storage.disk_health_label(f.level)}: ${f.text}")? }
+        if verdict.missing.len() > 0 { say("  Not reported: ${std.text.join(verdict.missing, ", ")}")? }
+        if r.log is .Value { value: h } { say("  ${celsius(h.temperature_c)}, limits ${celsius(r.warning_c)} and ${celsius(r.critical_c)}, endurance used ${h.percentage_used}%, spare ${h.spare_pct}% (limit ${h.spare_threshold_pct}%), media errors ${counter(h.media_errors)}")? }
+    }
+    0u8
+}
+
+fn not_below(a: wilsoft_storage.Counter128, b: wilsoft_storage.Counter128) -> bool {
+    a.hi > b.hi || (a.hi == b.hi && a.lo >= b.lo)
+}
+
+/// Reads every NVMe log twice. Lifetime counters may only grow, and percentages must be possible.
+fn check_health(mut t: Tally) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
+    let inv = wilsoft_storage.discover()?
+    let again = inv.clone()
+    if !wilsoft_storage.refresh_nvme(mut again) {
+        t.skip("health: no NVMe disk")?
+        return
+    }
+    for i in 0..inv.disks.len() {
+        let name = wilsoft_storage.disk_title(inv.disks[i])
+        if inv.disks[i].nvme is .Some(r1) && again.disks[i].nvme is .Some(r2) {
+            t.add("$name: health verdict is known", wilsoft_storage.judge_nvme(r2).level != wilsoft_storage.DiskHealth.Unknown)?
+            let sane = false
+            if r1.log is .Value { value: a } && r2.log is .Value { value: b } {
+                sane = b.spare_pct <= 100 && b.spare_threshold_pct <= 100 && not_below(b.data_units_written, a.data_units_written) && not_below(b.host_reads, a.host_reads) && not_below(b.power_on_hours, a.power_on_hours) && b.power_cycles == a.power_cycles
+            }
+            t.add("$name: counters do not go backwards between two readings", sane)?
+        }
+    }
 }
 
 /// Uses the same watch, debounce and comparison as the desktop program.
@@ -326,6 +362,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { 
                 "--list" => run_list(args.contains("--show-serials"))?
                 "--check" => run_check()?
                 "--inventory" => run_inventory()?
+                "--health" => run_health()?
                 "--watch" => run_watch(if args.len() > 1 { std.num.parse_u64(args[1]) ?? 60 } else { 60 })?
                 _ => {
                     say(USAGE)?

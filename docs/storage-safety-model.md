@@ -37,6 +37,7 @@
 
 ## Wording
 
+- The health rules are in `storage-health-methodology.md`.
 - "Healthy" means that supported indicators show no warning. Missing indicators are listed.
 - A refused query is shown as refused, never as healthy and never as a failure.
 - On USB, a refusal describes the enclosure, not the disk inside.

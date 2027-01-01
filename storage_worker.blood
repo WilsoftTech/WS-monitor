@@ -5,6 +5,8 @@ namespace wilsoft_monitor
 
 pub const STORAGE_QUEUE: u64 = 4
 priv const STORAGE_POLL_MS: i64 = 200
+/// How often NVMe health is read again while the storage page is open.
+pub const HEALTH_INTERVAL_NS: u64 = 60_000_000_000
 
 /// `watching` is false when Windows refused notifications. Only Refresh then finds new devices.
 pub struct StorageUpdate {
@@ -17,15 +19,19 @@ pub struct StorageUpdate {
 pub struct StorageControl {
     priv stop: std.sync.Atomic<u32>
     priv refresh: std.sync.Atomic<u32>
+    priv viewing: std.sync.Atomic<u32>
 }
 
 pub fn StorageControl.new() -> StorageControl {
-    StorageControl { stop: std.sync.Atomic.new(0u32), refresh: std.sync.Atomic.new(0u32) }
+    StorageControl { stop: std.sync.Atomic.new(0u32), refresh: std.sync.Atomic.new(0u32), viewing: std.sync.Atomic.new(0u32) }
 }
 
 pub fn StorageControl.request_stop(c: StorageControl) { c.stop.store(1, std.sync.Ordering.Release) }
 
 pub fn StorageControl.request_refresh(c: StorageControl) { c.refresh.store(1, std.sync.Ordering.Release) }
+
+/// Health is read again only while someone is looking at it.
+pub fn StorageControl.set_viewing(c: StorageControl, on: bool) { c.viewing.store(if on { 1 } else { 0 }, std.sync.Ordering.Release) }
 
 priv fn storage_pass(watching: bool) -> StorageUpdate needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch } {
     let start = std.perf.now_ns()
@@ -34,12 +40,24 @@ priv fn storage_pass(watching: bool) -> StorageUpdate needs { wilsoft_storage.St
     StorageUpdate { watching: watching, timestamp_ns: now, latency_ns: now - start, result: result }
 }
 
-/// Looks once at startup, then only when devices change or someone asks. It never polls the disks
-/// themselves, so it does not wake a sleeping one.
-pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageControl) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.tasks.Tasks } {
+/// The last picture with fresh NVMe health, or `.None` when no disk offers it.
+priv fn health_pass(watching: bool, inv: wilsoft_storage.StorageInventory) -> Option<StorageUpdate> needs { wilsoft_storage.StorageDevice } {
+    let start = std.perf.now_ns()
+    let next = inv.clone()
+    if !wilsoft_storage.refresh_nvme(mut next) { return .None }
+    let now = std.perf.now_ns()
+    .Some(StorageUpdate { watching: watching, timestamp_ns: now, latency_ns: now - start, result: .Ok(next) })
+}
+
+/// Looks once at startup, then only when devices change or someone asks. Apart from NVMe health while
+/// the storage page is open, it never polls the disks, so it does not wake a sleeping mechanical one.
+pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageControl, health_every_ns: u64) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.tasks.Tasks } {
     let watching = (try wilsoft_storage.DeviceWatch.start()).is_ok()
     let bounce = wilsoft_storage.ChangeDebounce.new(wilsoft_storage.DeviceWatch.count())
     let wanted = true
+    // Empty after a failed pass: its error must stay visible until a full pass succeeds.
+    let last: Option<wilsoft_storage.StorageInventory> = .None
+    let health_ns: u64 = 0
     while ctl.stop.load(std.sync.Ordering.Acquire) == 0 {
         if ctl.refresh.load(std.sync.Ordering.Acquire) != 0 {
             ctl.refresh.store(0, std.sync.Ordering.Release)
@@ -48,7 +66,16 @@ pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageContr
         if bounce.poll(wilsoft_storage.DeviceWatch.count(), std.perf.now_ns()) { wanted = true }
         // A picture that does not fit in the queue is taken again later: unlike a lost sample, a lost
         // device change would never correct itself.
-        if wanted { wanted = ch.try_send(storage_pass(watching)).is_err() }
+        if wanted {
+            let update = storage_pass(watching)
+            last = if update.result is .Ok(inv) { .Some(inv.clone()) } else { .None }
+            health_ns = update.timestamp_ns
+            wanted = ch.try_send(move update).is_err()
+        } else if ctl.viewing.load(std.sync.Ordering.Acquire) != 0 && std.perf.now_ns() - health_ns >= health_every_ns {
+            health_ns = std.perf.now_ns()
+            // A reading that does not fit in the queue is simply replaced by the next one.
+            if last is .Some(inv) && health_pass(watching, inv) is .Some(update) { let _ = ch.try_send(move update).is_ok() }
+        }
         std.tasks.sleep(std.time.millis(STORAGE_POLL_MS)) catch { std.tasks.Cancelled { .. } => break }
     }
     wilsoft_storage.DeviceWatch.stop()

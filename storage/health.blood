@@ -1,0 +1,134 @@
+namespace wilsoft_storage
+
+// Turns a health log into a verdict. Every rule uses a limit set by the drive or by the NVMe
+// standard, never one invented here, and every finding says which reading caused it.
+// See docs/storage-health-methodology.md.
+
+@derive(Copy, Eq)
+pub enum DiskHealth {
+    /// No trustworthy reading. Never shown as healthy and never as a fault.
+    Unknown
+    /// The indicators the drive reports show no warning.
+    Healthy
+    Caution
+    Critical
+}
+
+pub fn disk_health_label(h: DiskHealth) -> str {
+    match h {
+        DiskHealth.Unknown => "Health not known"
+        DiskHealth.Healthy => "Healthy"
+        DiskHealth.Caution => "Needs attention"
+        DiskHealth.Critical => "Serious warning"
+    }
+}
+
+pub struct HealthFinding {
+    pub level: DiskHealth
+    pub text: str
+}
+
+pub struct HealthVerdict {
+    pub level: DiskHealth
+    /// Serious findings first.
+    pub findings: Vec<HealthFinding>
+    /// Indicators the drive does not report, so that "Healthy" cannot hide a gap.
+    pub missing: Vec<str>
+}
+
+/// The health readings of one NVMe disk, taken through one handle.
+pub struct NvmeReport {
+    /// Device path with its terminator, for reading again later.
+    pub path: Vec<u16>
+    pub log: Reply<NvmeHealth>
+    /// The drive's own temperature limits. `.None` when it publishes none.
+    pub warning_c: Option<i32>
+    pub critical_c: Option<i32>
+    pub read_at_ns: u64
+}
+
+pub fn read_nvme_log(b: [u8]) -> NvmeHealth fails { ParseError } {
+    parse_nvme_health(protocol_payload(b, 512)?.view_of())?
+}
+
+pub fn read_nvme_controller(b: [u8]) -> NvmeController fails { ParseError } {
+    parse_nvme_controller(protocol_payload(b, 4096)?.view_of())?
+}
+
+pub fn read_nvme_report(h: DeviceHandle, path: [u16]) -> NvmeReport needs { StorageDevice } {
+    let log = ask_device(h, .NvmeHealth, { b => try read_nvme_log(b) })
+    let controller = ask_device(h, .NvmeController, { b => try read_nvme_controller(b) })
+    let warning: Option<i32> = .None
+    let critical: Option<i32> = .None
+    if controller is .Value { value: c } {
+        warning = c.warning_c
+        critical = c.critical_c
+    }
+    NvmeReport { path: path.to_vec(), log: log, warning_c: warning, critical_c: critical, read_at_ns: std.perf.now_ns() }
+}
+
+/// Reads the NVMe health logs again and leaves every other disk alone, so that a sleeping mechanical
+/// disk is not woken. Returns false when there is no NVMe disk.
+pub fn refresh_nvme(mut inv: StorageInventory) -> bool needs { StorageDevice } {
+    let any = false
+    for i in 0..inv.disks.len() {
+        let path: Vec<u16> = []
+        if inv.disks[i].nvme is .Some(old) { path = old.path.clone() } else { continue }
+        any = true
+        inv.disks[i].nvme = .Some(reopen_nvme(path.view_of()))
+    }
+    any
+}
+
+priv fn reopen_nvme(path: [u16]) -> NvmeReport needs { StorageDevice } {
+    let h = open_device(path) catch { DeviceError { win32 } => return NvmeReport { path: path.to_vec(), log: .Refused { win32: win32 }, warning_c: .None, critical_c: .None, read_at_ns: std.perf.now_ns() } }
+    defer close_device(move h)
+    read_nvme_report(h, path)
+}
+
+/// Some virtual drives and drivers answer with an empty page. It would otherwise look perfect.
+pub fn health_log_is_blank(h: NvmeHealth) -> bool {
+    let none = Counter128 { lo: 0, hi: 0 }
+    h.warnings.raw == 0 && h.temperature_c is .None && h.spare_pct == 0 && h.power_cycles == none && h.power_on_hours == none && h.data_units_written == none
+}
+
+priv fn HealthVerdict.add(mut v: HealthVerdict, level: DiskHealth, text: str) {
+    v.findings.push(HealthFinding { level: level, text: text.clone() })
+    if level == DiskHealth.Critical || v.level != DiskHealth.Critical { v.level = level }
+}
+
+/// True when the spare figure can be used. A spare of 0 with a limit of 0 means it is not reported.
+pub fn spare_is_reported(h: NvmeHealth) -> bool {
+    h.spare_pct <= 100 && h.spare_threshold_pct <= 100 && (h.spare_pct > 0 || h.spare_threshold_pct > 0)
+}
+
+pub fn judge_nvme(r: NvmeReport) -> HealthVerdict {
+    let v = HealthVerdict { level: .Unknown, findings: [], missing: [] }
+    let .Value { value: h } = r.log else { return v }
+    if health_log_is_blank(h) { return v }
+    v.level = .Healthy
+    let w = h.warnings
+    let spare_known = spare_is_reported(h)
+
+    // Serious: the drive says so itself, or has passed its own spare limit.
+    if w.read_only { v.add(.Critical, "The drive has switched itself to read-only.") }
+    if w.reliability_degraded { v.add(.Critical, "The drive reports reduced reliability after media or internal errors.") }
+    if w.spare_low || (spare_known && h.spare_pct < h.spare_threshold_pct) { v.add(.Critical, "Spare capacity is below the drive's own limit.") }
+    if w.backup_failed { v.add(.Critical, "The drive's power-loss backup has failed, so a power cut could lose recent writes.") }
+    let too_hot = false
+    if h.temperature_c is .Some(t) && r.critical_c is .Some(limit) && t >= limit { too_hot = true }
+    if too_hot { v.add(.Critical, "The temperature has reached the drive's critical limit.") }
+
+    let warm = false
+    if h.temperature_c is .Some(t) && r.warning_c is .Some(limit) && t >= limit { warm = true }
+    if !too_hot {
+        if warm { v.add(.Caution, "The temperature has reached the drive's warning limit.") } else if w.temperature { v.add(.Caution, "The drive reports a temperature outside its set range.") }
+    }
+    if h.media_errors != (Counter128 { lo: 0, hi: 0 }) { v.add(.Caution, "The drive has recorded data errors it could not correct.") }
+    if h.percentage_used >= 100 { v.add(.Caution, "The drive has used its rated write endurance. This does not predict when it will fail.") }
+    if w.raw & 0xE0 != 0 { v.add(.Caution, "The drive reports a warning this program does not recognise.") }
+
+    if h.temperature_c is .None { v.missing.push("temperature") }
+    if !spare_known { v.missing.push("spare capacity") }
+    v
+}

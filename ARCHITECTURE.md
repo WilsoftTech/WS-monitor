@@ -54,6 +54,7 @@ ui/                    reads state only
 | Processes | 2 s (2 to 10 s in Settings) |
 | Drives | 10 s |
 | Physical disks, partitions and USB ports | At startup, when devices change, and on Refresh |
+| NVMe health | With each device check, and every 60 s while the Storage page is open |
 | Host, processor and GPU details | At startup, once more after about 10 s, and on Refresh |
 
 Memory is bounded: history has a fixed capacity, the queue holds 16 batches, and a batch that does not fit is dropped and counted.

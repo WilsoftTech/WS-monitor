@@ -27,15 +27,15 @@ The Phase 02 report recommends validating GPU counters and deciding on text rend
 - Configurable threshold alerts and local diagnostics export (JSON/CSV).
 - Custom Wilsoft Labs brand mark integration once official asset is supplied.
 
-## Storage Intelligence (S01 complete, S02 complete, awaiting review)
+## Storage Intelligence (S01 complete, S02 complete, S03 in progress)
 
-A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md` and `docs/storage-phase-s02-report.md`.
+A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md` and `docs/storage-phase-s02-report.md`. Health rules are in `docs/storage-health-methodology.md`.
 
 | Phase | Scope |
 |---|---|
 | S01 | Research, safety model, parsers, read-only probe |
 | S02 | Discovery, device events, storage overview |
-| S03 | Health diagnostics |
+| S03 | Health diagnostics. NVMe done; ATA S.M.A.R.T. waits for a decision on an elevated helper |
 | S04 | Read-only surface scan |
 | S05 | Capacity and integrity verification |
 | S06 | Performance benchmark |

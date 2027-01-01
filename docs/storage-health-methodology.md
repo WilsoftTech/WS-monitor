@@ -1,0 +1,59 @@
+# Storage Health Methodology
+
+How the Storage page decides what to say about a disk. The rules are in `storage/health.blood`, and each has a test in `storage/health_tests.blood`.
+
+**Coverage today: NVMe disks only.** ATA S.M.A.R.T. needs administrator rights and is not read yet.
+
+## Principles
+
+1. Limits come from the drive or from the NVMe standard. None is invented here, and there is no health percentage.
+2. Every warning names the reading that caused it.
+3. No reading means "Health not known". It is never shown as healthy or as a fault.
+4. Indicators that the drive does not report are listed next to the verdict.
+5. No failure dates.
+
+## Rules
+
+| Reading | Verdict |
+|---|---|
+| Drive has switched to read-only | Serious warning |
+| Drive reports degraded reliability | Serious warning |
+| Spare capacity below the drive's limit, or its warning bit is set | Serious warning |
+| Power-loss backup failed | Serious warning |
+| Temperature at or above the drive's critical limit | Serious warning |
+| Temperature at or above the drive's warning limit, or its warning bit is set | Needs attention |
+| Any uncorrected data error, ever | Needs attention |
+| Rated endurance used is 100% or more | Needs attention |
+| A warning bit the Windows SDK header lists as reserved | Needs attention |
+| None of the above | Healthy |
+
+The worst finding decides the verdict. A serious warning also advises a backup.
+
+## Shown, but not judged
+
+| Reading | Reason |
+|---|---|
+| Error log entries | Often harmless, such as a command the drive does not support |
+| Unexpected power losses | Describes how the computer was switched off, not the drive |
+| Hours, power cycles, data read and written | No limit exists to compare them with |
+| Time spent at or above the temperature limits | Past events. The current temperature is judged instead |
+
+## Readings that need care
+
+- **Empty page.** Some virtual drives may answer with zeros, which would look perfect. A page with no temperature, spare, power cycles, hours or written data gives "Health not known".
+- **Spare 0% with limit 0%**, or a value above 100%, counts as not reported.
+- **Endurance** can pass 100% and stops counting at 255%.
+- **Data read or written of zero** is shown as not reported.
+- **Hours** may leave out time in low-power states.
+- **Uncorrected errors** never return to zero, so that finding is permanent.
+
+## When health is read
+
+With every device check (startup, device changes, Refresh), and every 60 seconds while the Storage page is open. The repeated reading opens NVMe disks only, so it cannot wake a sleeping mechanical disk. It may briefly wake a second NVMe disk from a low-power state.
+
+## Validation
+
+- Live checks on one NVMe SSD: the temperature agrees with a separate Windows query within 3 °C, and lifetime counters do not go backwards between two readings.
+- Windows also reports that SSD as healthy.
+- Warnings were tested with invented data only. No failing drive was available.
+- Values have not been compared with another tool such as smartctl.

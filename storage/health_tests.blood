@@ -1,0 +1,175 @@
+namespace wilsoft_storage
+
+// Invented readings only.
+
+fn report(b: std.bytes.Bytes) -> NvmeReport fails { ParseError } {
+    NvmeReport { path: [], log: .Value { value: parse_nvme_health(b.view_of())? }, warning_c: .Some(80), critical_c: .Some(85), read_at_ns: 0 }
+}
+
+/// 40 C, spare 100 with limit 10, 7 percent used and no errors.
+fn sound() -> std.bytes.Bytes {
+    let b = fixture_health()
+    b.put_u64_le(160, 0)
+    b
+}
+
+fn level_with(at: u64, value: u8) -> DiskHealth fails { ParseError } {
+    let b = sound()
+    put_u8(mut b, at, value)
+    judge_nvme(report(b)?).level
+}
+
+fn level_at_celsius(c: u16) -> DiskHealth fails { ParseError } {
+    let b = sound()
+    b.put_u16_le(1, c + 273)
+    judge_nvme(report(b)?).level
+}
+
+test "a drive without warnings is healthy and nothing is missing" {
+    let v = judge_nvme(report(sound())?)
+    assert v.level == DiskHealth.Healthy
+    assert v.findings.len() == 0
+    assert v.missing.len() == 0
+}
+
+test "every warning bit changes the verdict" {
+    for bit in [1u8, 4u8, 8u8, 16u8] { assert level_with(0, bit)? == DiskHealth.Critical }
+    for bit in [2u8, 32u8, 64u8, 128u8] { assert level_with(0, bit)? == DiskHealth.Caution }
+}
+
+test "spare capacity is judged against the drive's own limit" {
+    assert level_with(3, 10)? == DiskHealth.Healthy
+    assert level_with(3, 9)? == DiskHealth.Critical
+    assert level_with(3, 0)? == DiskHealth.Critical
+}
+
+test "an impossible or absent spare figure is missing and not a fault" {
+    let b = sound()
+    put_u8(mut b, 3, 101)
+    assert judge_nvme(report(b)?).level == DiskHealth.Healthy
+    assert judge_nvme(report(b)?).missing == ["spare capacity"]
+    put_u8(mut b, 3, 0)
+    put_u8(mut b, 4, 0)
+    b.put_u16_le(1, 0)
+    let v = judge_nvme(report(b)?)
+    assert v.level == DiskHealth.Healthy
+    assert v.missing == ["temperature", "spare capacity"]
+}
+
+test "endurance asks for attention only from 100 percent" {
+    assert level_with(5, 99)? == DiskHealth.Healthy
+    assert level_with(5, 100)? == DiskHealth.Caution
+    assert level_with(5, 255)? == DiskHealth.Caution
+}
+
+test "temperature uses the limits the drive publishes" {
+    assert level_at_celsius(79)? == DiskHealth.Healthy
+    assert level_at_celsius(80)? == DiskHealth.Caution
+    assert level_at_celsius(85)? == DiskHealth.Critical
+    let b = sound()
+    b.put_u16_le(1, 90 + 273)
+    let r = report(b)?
+    r.warning_c = .None
+    r.critical_c = .None
+    assert judge_nvme(r).level == DiskHealth.Healthy
+}
+
+test "media errors count even when they exceed 64 bits" {
+    assert level_with(160, 1)? == DiskHealth.Caution
+    assert level_with(168, 1)? == DiskHealth.Caution
+}
+
+test "error log entries and power losses alone are not warnings" {
+    let b = sound()
+    b.put_u64_le(144, 900)
+    b.put_u64_le(176, 90000)
+    assert judge_nvme(report(b)?).level == DiskHealth.Healthy
+}
+
+test "a caution never hides a serious finding" {
+    let b = sound()
+    put_u8(mut b, 0, 8 | 2)
+    put_u8(mut b, 5, 120)
+    let v = judge_nvme(report(b)?)
+    assert v.level == DiskHealth.Critical
+    assert v.findings.len() == 3
+    assert v.findings[0].level == DiskHealth.Critical
+}
+
+test "blank refused and malformed logs are unknown and never healthy" {
+    let r = report(zeros(512))?
+    assert judge_nvme(r).level == DiskHealth.Unknown
+    r.log = .Refused { win32: 5 }
+    assert judge_nvme(r).level == DiskHealth.Unknown
+    r.log = .Malformed { error: .BadSignature }
+    assert judge_nvme(r).level == DiskHealth.Unknown
+}
+
+/// One NVMe drive whose path is "A". Only health queries and opens are expected after discovery.
+layer HealthMachine(live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>): StorageDevice {
+    fn list(class: DeviceClass) -> DeviceList fails { DeviceError } {
+        DeviceList { paths: if class == DeviceClass.Disk { [[65u16, 0u16]] } else { [] }, total: if class == DeviceClass.Disk { 1 } else { 0 } }
+    }
+    fn open(path: [u16]) -> u64 fails { DeviceError } {
+        if path[0] != 65 { fail DeviceError { win32: 2 } }
+        let _ = live.fetch_add(1, std.sync.Ordering.Relaxed)
+        let _ = opens.fetch_add(1, std.sync.Ordering.Relaxed)
+        1
+    }
+    fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError } {
+        let _ = raw
+        if q is .Identity { return fixture_descriptor(17, "SN-1").into_vec() }
+        if q is .NvmeHealth { return fixture_envelope(sound().view_of()).into_vec() }
+        if q is .NvmeController {
+            let c = zeros(4096)
+            c.put_u16_le(266, 356)
+            return fixture_envelope(c.view_of()).into_vec()
+        }
+        fail DeviceError { win32: 1 }
+    }
+    fn close(raw: u64) { let _ = live.fetch_sub(raw, std.sync.Ordering.Relaxed) }
+    fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {
+        let _ = path
+        fail DeviceError { win32: 21 }
+    }
+    fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError } {
+        let _ = path
+        fail DeviceError { win32: 21 }
+    }
+}
+
+fn discover_then_refresh(live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>) -> (StorageInventory, bool) fails { DeviceError } {
+    provide { HealthMachine(live, opens) } {
+        let inv = discover_once()?
+        // A USB disk beside it must not be touched.
+        inv.disks.push(sample_disk("SN-9", "B", 2))
+        let any = refresh_nvme(mut inv)
+        (inv, any)
+    }
+}
+
+test "health is read at discovery and again without touching other disks" {
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let opens: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let (inv, any) = discover_then_refresh(live, opens)?
+    assert any
+    assert opens.load(std.sync.Ordering.Relaxed) == 2
+    assert live.load(std.sync.Ordering.Relaxed) == 0
+    assert inv.disks[0].nvme is .Some(r) && judge_nvme(r).level == DiskHealth.Healthy && r.warning_c == .Some(83i32) && r.critical_c is .None
+    assert inv.disks[1].nvme is .None
+}
+
+fn refresh_only(mut inv: StorageInventory, live: std.sync.Atomic<u64>, opens: std.sync.Atomic<u64>) -> bool {
+    provide { HealthMachine(live, opens) } { refresh_nvme(mut inv) }
+}
+
+test "a drive that disappears keeps its entry with a refused reading" {
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let opens: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let d = sample_disk("SN-1", "Z", 1)
+    d.nvme = .Some(NvmeReport { path: [90u16, 0u16], log: .Refused { win32: 1 }, warning_c: .None, critical_c: .None, read_at_ns: 0 })
+    let inv = picture(move [d], move [])
+    let any = refresh_only(mut inv, live, opens)
+    assert any
+    assert inv.disks[0].nvme is .Some(r) && r.log is .Refused { win32: 2 }
+}

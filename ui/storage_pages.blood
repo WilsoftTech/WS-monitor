@@ -60,6 +60,83 @@ pub fn ago_label(now_ns: u64, at_ns: u64) -> str {
     if sec < 60 { "$sec s ago" } else if sec < 3600 { "${sec / 60} min ago" } else { "${sec / 3600} h ago" }
 }
 
+priv fn disk_health_color(p: Palette, h: wilsoft_storage.DiskHealth) -> ui.Color {
+    match h {
+        wilsoft_storage.DiskHealth.Unknown => p.muted
+        wilsoft_storage.DiskHealth.Healthy => p.success
+        wilsoft_storage.DiskHealth.Caution => p.warning
+        wilsoft_storage.DiskHealth.Critical => p.critical
+    }
+}
+
+/// One line for a disk card, such as "Healthy, 41 °C".
+pub fn health_summary(d: wilsoft_storage.PhysicalDisk) -> str {
+    let .Some(r) = d.nvme else { return "Health not checked" }
+    let label = wilsoft_storage.disk_health_label(wilsoft_storage.judge_nvme(r).level)
+    if r.log is .Value { value: h } && h.temperature_c is .Some(t) { "$label, $t °C" } else { label }
+}
+
+/// Groups digits so that long counters stay readable: 12 345 678.
+pub fn counter_label(c: wilsoft_storage.Counter128) -> str {
+    let .Some(n) = c.exact() else { return "Too large to show" }
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(" ") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The standard uses zero for "not reported" here.
+pub fn data_moved_label(units: wilsoft_storage.Counter128) -> str {
+    if units.exact() == .Some(0u64) { return "Not reported" }
+    if wilsoft_storage.data_units_to_bytes(units) is .Some(bytes) { format_bytes_iec(bytes) } else { "Too large to show" }
+}
+
+/// The log stops counting at 255.
+pub fn endurance_label(used: u8) -> str { if used == 255 { "255% or more" } else { "$used%" } }
+
+priv fn limit_label(t: Option<i32>) -> str { if t is .Some(c) { "$c °C" } else { "Not reported" } }
+
+priv fn draw_health(s: AppState, p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
+    card(p, mut v, "health", "HEALTH") { mut v =>
+        let .Some(r) = d.nvme else {
+            note(p, mut v, "unchecked", "Health can only be read from NVMe disks so far. This disk has not been checked, which says nothing about its condition.")
+            return
+        }
+        let verdict = wilsoft_storage.judge_nvme(r)
+        status_chip(p, mut v, "verdict", wilsoft_storage.disk_health_label(verdict.level), disk_health_color(p, verdict.level))
+        match r.log {
+            wilsoft_storage.Reply.Value { value: h } => {
+                if verdict.level == wilsoft_storage.DiskHealth.Unknown {
+                    note(p, mut v, "blank", "The drive answered with an empty health page, so there is nothing to judge.")
+                    return
+                }
+                if verdict.level == wilsoft_storage.DiskHealth.Critical { note(p, mut v, "backup", "Back up the files on this disk now.") }
+                for i in 0..verdict.findings.len() { note(p, mut v, "finding_$i", verdict.findings[i].text) }
+                if verdict.level == wilsoft_storage.DiskHealth.Healthy { note(p, mut v, "fine", "None of the indicators this drive reports shows a warning. Drives can still fail without one.") }
+                if verdict.missing.len() > 0 { note(p, mut v, "missing", "Not reported by this drive: ${std.text.join(verdict.missing, ", ")}.") }
+                kv_row(p, mut v, "temp", "Temperature", limit_label(h.temperature_c))
+                kv_row(p, mut v, "limits", "Warning and critical limits", "${limit_label(r.warning_c)}, ${limit_label(r.critical_c)}")
+                kv_row(p, mut v, "hot", "Time at or above those limits", "${h.warning_temp_minutes} min, ${h.critical_temp_minutes} min")
+                kv_row(p, mut v, "used", "Rated endurance used", endurance_label(h.percentage_used))
+                kv_row(p, mut v, "spare", "Spare capacity", if wilsoft_storage.spare_is_reported(h) { "${h.spare_pct}%, limit ${h.spare_threshold_pct}%" } else { "Not reported" })
+                kv_row(p, mut v, "media", "Uncorrected data errors", counter_label(h.media_errors))
+                kv_row(p, mut v, "written", "Data written", data_moved_label(h.data_units_written))
+                kv_row(p, mut v, "read", "Data read", data_moved_label(h.data_units_read))
+                kv_row(p, mut v, "hours", "Hours powered on", counter_label(h.power_on_hours))
+                kv_row(p, mut v, "cycles", "Power cycles", counter_label(h.power_cycles))
+                kv_row(p, mut v, "unsafe", "Unexpected power losses", counter_label(h.unsafe_shutdowns))
+                kv_row(p, mut v, "log", "Error log entries", counter_label(h.error_log_entries))
+                note(p, mut v, "explain", "Error log entries are often harmless, such as a command the drive does not support, and do not affect the verdict. Hours may leave out time in low-power states.")
+            }
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => note(p, mut v, "refused", "The health reading failed: ${wilsoft_storage.reply_status(r.log, wilsoft_storage.disk_bus(d))}. This says nothing about the disk's condition.")
+        }
+        note(p, mut v, "age", "Read ${ago_label(s.now_ns, r.read_at_ns)}. Repeated every minute while this page is open.")
+    }
+}
+
 pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
     if s.storage.selected is .Some(path) && s.storage.inventory is .Some(inv) && find_disk(inv, path) is .Some(i) {
         draw_disk_details(s, p, l, inv, inv.disks[i], mut v)
@@ -105,9 +182,10 @@ priv fn draw_disk_cards(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<A
                 let big = v.style(style_mono(24.0, p.text))
                 v.text("capacity", disk_capacity(d), big)
                 note(p, mut v, "link", connection_label(d))
+                note(p, mut v, "health", health_summary(d))
                 note(p, mut v, "mounts", "Drives: ${join_or(wilsoft_storage.disk_mounts(inv, d), "none")}")
                 note(p, mut v, "rates", disk_rates(s.telemetry, d.number))
-                action_button(p, mut v, "open", "Details", "Identity, connection and partitions", true, .OpenDisk { path: .Some(d.id.path.clone()) })
+                action_button(p, mut v, "open", "Details", "Health, identity, connection and partitions", true, .OpenDisk { path: .Some(d.id.path.clone()) })
             }
         }
     }
@@ -153,6 +231,7 @@ priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_s
             note(p, mut v, "weak", "This disk has no unique serial number, so it is recognised only by the port it is in. If it moves, it will appear as a new disk.")
         }
     }
+    draw_health(s, p, d, mut v)
     card(p, mut v, "connection", "CONNECTION") { mut v =>
         kv_row(p, mut v, "bus", "Connected by", wilsoft_storage.bus_label(bus))
         if d.usb is .Some(u) {
