@@ -36,7 +36,7 @@ A separate track with phases S01 to S09. Each needs explicit approval. See `docs
 | S01 | Research, safety model, parsers, read-only probe |
 | S02 | Discovery, device events, storage overview |
 | S03 | Health diagnostics. Closed for development use. The elevated helper must be signed and installed before release; open items are in `docs/storage-phase-s03-report.md` |
-| S04 | Read-only surface scan. Built. One live quick scan and one live full scan finished without unreadable blocks, and Stop worked in a third; other live tests are open. See `docs/storage-scan-design.md` |
+| S04 | Read-only surface scan. Built. Live scans of three disks (two quick, one full) finished without unreadable blocks, and Stop worked in another; other live tests are open. See `docs/storage-scan-design.md` |
 | S05 | Capacity and integrity verification |
 | S06 | Performance benchmark |
 | S07 | Filesystem checks, history, alerts, reports |

@@ -4,7 +4,7 @@
 
 | Class | Contents | Status |
 |---|---|---|
-| A. Read-only diagnostics | Identity, health, partitions, read-only scanning | Metadata queries implemented. Scanning is built (S04) and was tried on two real disks |
+| A. Read-only diagnostics | Identity, health, partitions, read-only scanning | Metadata queries implemented. Scanning is built (S04) and was tried on three real disks |
 | B. File writes | Capacity verification, write benchmarks | Not implemented. Needs approval for each device |
 | C. Destructive | Raw writes, format, partition changes, erase, firmware, forced dismount, repair | Prohibited. No code exists |
 

@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. One quick scan and one full scan of real disks have finished, and a third was stopped by the user; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. Two quick scans and one full scan of real disks have finished, and another was stopped by the user; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -71,7 +71,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | Quick scan done on one disk, full scan and Stop on another. The rest is listed under "Still open" |
+| Live test | Quick scan done on two disks, full scan and Stop on a third. The rest is listed under "Still open" |
 
 ## Test results
 
@@ -144,9 +144,25 @@ Started and stopped by the user from the desktop app, and read from the app wind
 
 How quickly the helper ended after Stop was pressed was not measured here. With a file in place of the disk it took 31 ms.
 
+### Live quick scan of the Windows disk, 2027-01-01
+
+Started by the user from the desktop app, and read from the app window afterwards.
+
+| Item | Result |
+|---|---|
+| Disk | Phison M8512GV7ECS-E152, the internal NVMe SSD that Windows runs from, 476.94 GiB |
+| Blocks | 4,096 of 4,096 read, 4.00 GiB |
+| Unreadable or unanswered | None |
+| Time taken | 3 s |
+| Slowest block | 13 ms |
+| Text shown | "No read errors in the 4096 blocks sampled. The rest of the disk was not read." |
+| Helper | No helper process was running at 17:44:59 |
+| Windows log | No disk errors between the start of the app (17:40:35) and that check |
+
+The scan sampled about 0.8% of the disk. An earlier quick scan of this disk the same day was finished according to the user, but its figures were lost when another scan began, so it is not counted. Results are now kept for each disk.
+
 ## Still open
 
-1. Live: a scan of the NVMe disk.
-2. Unplugging a disk during a scan, and a disk with real errors.
-3. The computer may go to sleep during a long full scan. Nothing prevents that yet.
-4. When a disk is unplugged its page closes, so the result of a scan it interrupts can be seen only after the disk is connected again.
+1. Unplugging a disk during a scan, and a disk with real errors.
+2. The computer may go to sleep during a long full scan. Nothing prevents that yet.
+3. When a disk is unplugged its page closes, so the result of a scan it interrupts can be seen only after the disk is connected again.
