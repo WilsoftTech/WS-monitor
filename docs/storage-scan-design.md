@@ -1,6 +1,6 @@
 # Read-Only Surface Scan: Design
 
-**Status: built and approved. Two quick scans and one full scan of real disks have finished, and another was stopped by the user; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
+**Status: built and approved. Two quick scans and one full scan of real disks have finished, another was stopped by the user, and in another the disk was unplugged; other live tests are open.** For development use only, like the rest of the helper. Written 2027-01-01 for Phase S04. Code: `storage/scan.blood`, `scan_worker.blood`, `ui/scan_card.blood`, `elevation_native.c`, `storage/helper/`.
 
 ## What it does
 
@@ -82,7 +82,7 @@ Response times are shown, not judged: slow is not bad. A flash disk may answer q
 | Result and warning texts | Done |
 | Helper scan mode, pipe reader in the app | Done |
 | Scan card, map and Stop button | Done |
-| Live test | Quick scan done on two disks, full scan and Stop on a third. The rest is listed under "Still open" |
+| Live test | Quick scan done on two disks, full scan, Stop and unplugging on a third. The rest is listed under "Still open" |
 
 ## Test results
 
@@ -173,7 +173,27 @@ Started by the user from the desktop app, and read from the app window afterward
 
 The scan sampled about 0.8% of the disk. An earlier quick scan of this disk the same day was finished according to the user, but its figures were lost when another scan began, so it is not counted. Results are now kept for each disk.
 
+### Live unplugging, 2027-01-01
+
+The user started a full scan from the desktop app and pulled the disk out while it ran. The figures were read from the app window afterwards.
+
+| Item | Result |
+|---|---|
+| Disk and mode | The same SanDisk stick, full scan |
+| Blocks | 310 of 14,956 read, 310 MiB |
+| Unreadable or unanswered | None. The interrupted read was not counted as damage |
+| Time taken | 22 s |
+| Slowest block | 233 ms |
+| Text shown | "The disk was disconnected during the scan. No read errors before that." |
+| Timing | Windows logged the removal at 17:56:10.8. By the page's own clock the scan ended at about 17:56:11 |
+| Page afterwards | The Storage page showed the card for a disconnected disk |
+| Helper | No helper process was running at 17:56:38 |
+| Windows log | No disk errors between the start of the app (17:55:02) and that check |
+
+The card was above the visible part of the page, because the page keeps its scroll position when the disk's own page closes. The return of the map after reconnecting was not checked.
+
 ## Still open
 
-1. Unplugging a disk during a scan, and a disk with real errors.
+1. A disk with real errors.
 2. Live: a full scan that lasts longer than the computer's sleep time.
+3. After a disk is unplugged, the page should scroll to the card that shows how its scan ended.
