@@ -12,7 +12,7 @@ Only tested devices have results. "Not tested" makes no prediction.
 | Temperature | Supported, with warning (83 °C) and critical (85 °C) limits |
 | NVMe health log, error log and Identify | Supported. The error log is empty |
 | Failure prediction | Unsupported (error 1) |
-| Surface scan as administrator | Quick scan works. Full scan not tested |
+| Surface scan as administrator | Quick scan and full scan work |
 | Benchmark | Not tested |
 
 Model, size, sector sizes, media type, bus and all four partitions matched the Windows `Get-PhysicalDisk` and `Get-Partition` output. Namespace size × sector size equals the Windows capacity exactly.
