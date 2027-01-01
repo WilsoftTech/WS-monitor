@@ -47,7 +47,7 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 6. It also stops after 100 problem blocks, or 3 unanswered in a row.
 7. Any disk may be scanned, including the one Windows runs from. That page adds a note that the computer may feel slow.
 8. The last scan of each disk stays on its page until the next scan of that disk, or until the app closes. A scan that never started, for example because permission was declined, leaves the earlier result in place. Nothing is saved to a file.
-9. When a scanned disk is unplugged, its page closes, so the Storage page shows the result and figures instead. The map returns with the disk.
+9. When a scanned disk is unplugged, its page closes, so the Storage page shows the result and figures instead, and opens at its top, where they are. The map returns with the disk.
 10. While a scan is open, the app (not the helper) asks Windows not to sleep by itself. See "Sleep" below.
 
 ## Sleep
@@ -190,10 +190,9 @@ The user started a full scan from the desktop app and pulled the disk out while 
 | Helper | No helper process was running at 17:56:38 |
 | Windows log | No disk errors between the start of the app (17:55:02) and that check |
 
-The card was above the visible part of the page, because the page keeps its scroll position when the disk's own page closes. The return of the map after reconnecting was not checked.
+The card was above the visible part of the page, because the page kept its scroll position when the disk's own page closed. This was corrected afterwards and checked with a simulated unplugging. The return of the map after reconnecting was not checked.
 
 ## Still open
 
 1. A disk with real errors.
 2. Live: a full scan that lasts longer than the computer's sleep time.
-3. After a disk is unplugged, the page should scroll to the card that shows how its scan ended.

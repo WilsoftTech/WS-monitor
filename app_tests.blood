@@ -114,3 +114,34 @@ test "first live cpu delta is discarded because it spans under one clock tick" {
         assert s.telemetry.cpu_series.at(1) == .Some(100.0)
     }
 }
+
+test "unplugging the open disk shows the disk list from its top" {
+    provide { StaticProbe(app_host(), app_sample(1000000000)) } {
+        let s = app_state_new(default_config())
+        s.active_nav = .Storage
+        app_ingest_storage(mut s, found(move [stick("a", "SN-1", 1), stick("b", "SN-2", 2)]))
+        // Nothing moves while the list is open, even when a disk goes away.
+        app_ingest_storage(mut s, found(move [stick("a", "SN-1", 1)]))
+        assert s.scroll.wanted is .None
+        app_update(mut s, .OpenDisk { path: .Some("a") })
+        // Neither a repeated check, a new disk nor a failed check moves the open page.
+        app_ingest_storage(mut s, found(move [stick("a", "SN-1", 1), stick("b", "SN-2", 2)]))
+        app_ingest_storage(mut s, failed(5))
+        assert s.scroll.wanted is .None && s.storage.selected is .Some(_)
+        s.scroll.drag = .Some(40.0)
+        app_ingest_storage(mut s, found(move [stick("b", "SN-2", 2)]))
+        assert s.storage.selected is .None
+        assert s.scroll.wanted == .Some(0.0f32) && s.scroll.drag is .None
+    }
+}
+
+test "a disk unplugged behind another page does not scroll that page" {
+    provide { StaticProbe(app_host(), app_sample(1000000000)) } {
+        let s = app_state_new(default_config())
+        app_ingest_storage(mut s, found(move [stick("a", "SN-1", 1)]))
+        app_update(mut s, .OpenDisk { path: .Some("a") })
+        s.active_nav = .Cpu
+        app_ingest_storage(mut s, found(move []))
+        assert s.storage.selected is .None && s.scroll.wanted is .None
+    }
+}

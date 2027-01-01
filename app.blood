@@ -150,6 +150,17 @@ pub fn app_ingest(mut state: AppState, move batch: TelemetryBatch) {
     }
 }
 
+/// Applies a device check. Unplugging the disk whose page is open brings back the disk list, which shares its scroll
+/// position, so the list would open halfway down and hide the card that says how a scan ended.
+pub fn app_ingest_storage(mut state: AppState, move update: StorageUpdate) {
+    let open = state.storage.selected is .Some(_)
+    state.storage.ingest(move update)
+    if open && state.storage.selected is .None && state.active_nav == NavSection.Storage {
+        state.scroll.drag = .None
+        state.scroll.wanted = .Some(0.0)
+    }
+}
+
 /// Validates and applies new settings to the running app. Saving is the caller's job.
 pub fn app_change_settings(mut state: AppState, settings: UserSettings) {
     let next = normalize_settings(settings)
@@ -257,7 +268,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
             match move msg {
                 AppMsg.Tick => {
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
-                    while disks.try_recv() is .Ok(update) { s.storage.ingest(move update) }
+                    while disks.try_recv() is .Ok(update) { app_ingest_storage(mut s, move update) }
                     while answers.try_recv() is .Ok(answer) { s.storage.finish_smart(move answer) }
                     while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(move update, std.perf.now_ns()) }
                     disk_ctl.set_viewing(s.active_nav == NavSection.Storage)
