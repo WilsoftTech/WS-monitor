@@ -249,3 +249,16 @@ test "health text shows gaps and limits honestly" {
     assert endurance_label(255) == "255% or more"
     assert health_summary(StorageState.new(), stick("p1", "SN-1", 1)) == "Health not checked"
 }
+
+test "firmware behind a usb enclosure is not presented as the drive's" {
+    let s = StorageState.new()
+    let d = stick("p1", "SN-1", 1)
+    assert firmware_rows(s, d, "1") == [("Firmware", "1")]
+    d.identity = .Value { value: wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Disk", firmware: "1", serial: "SN-1", bus: .Usb, removable: false } }
+    assert firmware_rows(s, d, "1") == [("Firmware given by USB enclosure", "1"), ("Drive firmware", "Read S.M.A.R.T. data to see it")]
+    let report = wilsoft_storage.SmartReport { status: .Passed, attributes: [], limits: [], firmware: "FW01" }
+    s.smart.push(SmartAnswer { path: "p1", fingerprint: d.id.fingerprint.clone(), at_ns: 1, result: .Answer { outcome: .Read { report: report } } })
+    assert firmware_rows(s, d, "") == [("Firmware given by USB enclosure", "Not reported"), ("Drive firmware", "FW01")]
+    d.identity = .Value { value: wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Disk", firmware: "1", serial: "SN-1", bus: .Sata, removable: false } }
+    assert firmware_rows(s, d, "1") == [("Firmware", "1")]
+}

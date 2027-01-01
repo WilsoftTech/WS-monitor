@@ -263,6 +263,17 @@ priv fn draw_device_log(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
     }
 }
 
+/// Label and value rows. Behind a USB enclosure, the version Windows gives may not be the drive's.
+pub fn firmware_rows(s: StorageState, d: wilsoft_storage.PhysicalDisk, reported: str) -> Vec<(str, str)> {
+    let shown = if reported.is_empty() { "Not reported" } else { reported.clone() }
+    if !(wilsoft_storage.disk_bus(d) is .Usb) || !wilsoft_storage.smart_can_be_asked(d) { return [("Firmware", shown)] }
+    let own = "Read S.M.A.R.T. data to see it"
+    if s.smart_answer(d.id.path) is .Some(a) && a.result is .Answer { outcome } && outcome is .Read { report } {
+        own = if report.firmware.is_empty() { "Not reported" } else { report.firmware.clone() }
+    }
+    [("Firmware given by USB enclosure", shown), ("Drive firmware", own)]
+}
+
 priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.StorageInventory, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
     let bus = wilsoft_storage.disk_bus(d)
     action_button(p, mut v, "back", "All disks", "Back to the storage page", true, .OpenDisk { path: .None })
@@ -272,7 +283,8 @@ priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_s
         kv_row(p, mut v, "media", "Type", media_label(d))
         match d.identity {
             wilsoft_storage.Reply.Value { value: id } => {
-                kv_row(p, mut v, "firmware", "Firmware", if id.firmware.is_empty() { "Not reported" } else { id.firmware })
+                let rows = firmware_rows(s.storage, d, id.firmware)
+                for i in 0..rows.len() { kv_row(p, mut v, "firmware_$i", rows[i].0, rows[i].1) }
                 kv_row(p, mut v, "removable", "Removable media", if id.removable { "Yes" } else { "No" })
                 kv_row(p, mut v, "serial", "Serial number", if id.serial.is_empty() { "Not reported" } else if s.storage.show_serials { id.serial } else { "Hidden" })
                 if !id.serial.is_empty() {

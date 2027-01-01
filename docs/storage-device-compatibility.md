@@ -37,7 +37,7 @@ A flash drive has no separate bridge. Here the status only means that the device
 | Failure prediction, ATA S.M.A.R.T., NVMe health | Bridge restricted (error 1) |
 | ATA S.M.A.R.T. as administrator | Supported through the elevated helper. Matches smartctl 7.5 |
 
-The firmware shown above and in the app (0157) comes from the enclosure. The drive itself reports H221215a.
+The firmware shown above (0157) comes from the enclosure. The drive itself reports H221215a. The app labels the first as given by the enclosure, and shows the second after S.M.A.R.T. data is read.
 
 ## Not tested
 

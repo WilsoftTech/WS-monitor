@@ -102,6 +102,19 @@ test "a failed command hides its page and a bad page is dropped alone" {
     assert read_helper_reply(c.view_of(), 3, expected()?) is .Read { report } && report.attributes.len() == 0 && report.status == DriveStatus.Passed && judge_smart(report).missing == ["attribute limits"]
 }
 
+test "the drive's own firmware version comes from its identify page" {
+    let b = helper_reply()
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware.is_empty()
+    put_text(mut b, 1344 + 46, "WF10")
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware == "FW01"
+    // A damaged page or a failed command costs only the version.
+    let damaged = b.clone()
+    put_u8(mut damaged, 1344 + 510, 0xA5)
+    assert read_helper_reply(damaged.view_of(), 3, expected()?) is .Read { report } && report.firmware.is_empty() && report.attributes.len() == 1
+    b.put_u32_le(16, 1)
+    assert read_helper_reply(b.view_of(), 3, expected()?) is .Read { report } && report.firmware.is_empty() && report.attributes.len() == 1
+}
+
 test "the drive status needs an exact pattern" {
     assert parse_smart_status(status_sense(0x4F, 0xC2).view_of()) == DriveStatus.Passed
     assert parse_smart_status(status_sense(0xF4, 0x2C).view_of()) == DriveStatus.Exceeded
@@ -112,7 +125,7 @@ test "the drive status needs an exact pattern" {
 
 fn smart_level(status: DriveStatus, flags: u16, current: u8, worst: u8, limit: u8) -> DiskHealth fails { ParseError } {
     let a = parse_smart_data(smart_page(5, flags, current, worst).view_of())?
-    judge_smart(SmartReport { status: status, attributes: a, limits: [SmartThreshold { id: 5, threshold: limit }] }).level
+    judge_smart(SmartReport { status: status, attributes: a, limits: [SmartThreshold { id: 5, threshold: limit }], firmware: "" }).level
 }
 
 test "ata rules follow the drive's own limits" {
@@ -129,7 +142,7 @@ test "temperature uses the low byte and drops impossible values" {
     let b = zeros(512)
     put_attribute(mut b, 0, 194, 0x22, 26, 26, 0x000C001A)
     fix_checksum(mut b)
-    let r = SmartReport { status: .Passed, attributes: parse_smart_data(b.view_of())?, limits: [] }
+    let r = SmartReport { status: .Passed, attributes: parse_smart_data(b.view_of())?, limits: [], firmware: "" }
     assert smart_temperature(r) == .Some(26i32)
     put_attribute(mut b, 0, 194, 0x22, 26, 26, 0xFF)
     fix_checksum(mut b)
