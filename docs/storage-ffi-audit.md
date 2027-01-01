@@ -36,8 +36,8 @@ Scope: `storage/storage_native.c` and `storage/device.blood`. Reviewed 2027-01-0
 | Buffer sizes and undefined behaviour | No reports | AddressSanitizer and UndefinedBehaviorSanitizer, 9,000 queries, capacities from 0 to 65,536 |
 | Handles | 76 before and after | Same run |
 | Successful reply | Not exercised on hardware: both disks refused. Parsing is tested with invented data | `parser_tests.blood` |
-| NVMe error log, operation 18 | Log page fixed in the bridge. The caller chooses only the number of entries; anything outside 1 to 64 is refused. Entry offsets are checked against the SDK | Code review, `_Static_assert` lines. Not part of the sanitizer run above |
-| Power state | Asks the Windows power manager. The bridge sends the device no request | Code review. Not part of the sanitizer run above |
+| NVMe error log, operation 18 | Log page fixed in the bridge. The caller chooses only the number of entries; anything outside 1 to 64 is refused. Entry offsets are checked against the SDK | `_Static_assert` lines. AddressSanitizer and UndefinedBehaviorSanitizer, 152,733 queries on three disks: no reports |
+| Power state | Asks the Windows power manager. The bridge sends the device no request | Code review. Same run, 62,340 queries: no reports. 77 handles before and after |
 
 ## Low-severity limits
 
