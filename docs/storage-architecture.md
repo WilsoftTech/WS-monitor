@@ -52,7 +52,7 @@ storage/probe/               read-only command-line probe
 
 | Phase | Addition |
 |---|---|
-| S03 | An elevated helper for ATA. NVMe health rules and temperature polling are done |
+| S03 | ATA health, with an elevated helper only if needed. NVMe health rules and temperature polling are done |
 | S04 | Scanner in its own worker, with a separate read-only data handle |
 | S05 | Test-file engine, behind a separate write service |
 | S06 | Benchmark engine, sharing S05's file safety |

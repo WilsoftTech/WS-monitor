@@ -2,7 +2,7 @@
 
 How the Storage page decides what to say about a disk. The rules are in `storage/health.blood`, and each has a test in `storage/health_tests.blood`.
 
-**Coverage today: NVMe disks only.** ATA S.M.A.R.T. needs administrator rights and is not read yet.
+**Coverage today: NVMe disks only.** ATA S.M.A.R.T. is not read yet; see `storage-elevated-helper-design.md`.
 
 ## Principles
 

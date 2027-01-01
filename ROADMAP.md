@@ -35,7 +35,7 @@ A separate track with phases S01 to S09. Each needs explicit approval. See `docs
 |---|---|
 | S01 | Research, safety model, parsers, read-only probe |
 | S02 | Discovery, device events, storage overview |
-| S03 | Health diagnostics. NVMe done; ATA S.M.A.R.T. waits for a decision on an elevated helper |
+| S03 | Health diagnostics. NVMe done; ATA S.M.A.R.T. may not need elevation; see `docs/storage-elevated-helper-design.md` |
 | S04 | Read-only surface scan |
 | S05 | Capacity and integrity verification |
 | S06 | Performance benchmark |
