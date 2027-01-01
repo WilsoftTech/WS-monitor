@@ -136,12 +136,14 @@ pub struct ScanState {
     pub slowest_micros: u32
     /// Unanswered blocks since the last answer.
     pub silent: u64
+    /// Time since the disk was ready, as measured by the app. It leaves out the wait for permission.
+    pub elapsed_ns: u64
     pub stop: ScanStop
 }
 
 pub fn ScanState.new(plan: ScanPlan) -> ScanState {
     let empty = ScanCell { read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0 }
-    ScanState { plan: plan, cells: Vec.filled(std.num.min(plan.count, SCAN_CELLS_MAX), empty), done: 0, bytes_read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0, silent: 0, stop: .Running }
+    ScanState { plan: plan, cells: Vec.filled(std.num.min(plan.count, SCAN_CELLS_MAX), empty), done: 0, bytes_read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0, silent: 0, elapsed_ns: 0, stop: .Running }
 }
 
 /// The square that shows step `i`. Divides first, so that no disk size can overflow.

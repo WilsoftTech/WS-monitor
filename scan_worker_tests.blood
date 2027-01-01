@@ -115,6 +115,14 @@ test "every early end closes the helper and keeps what was learned" {
     assert cancelled.closes == 1 && cancelled.last is .CancelledEarly
 }
 
+test "every ended scan carries its duration" {
+    let before = std.perf.now_ns()
+    let finished = try_scan(1, scan_bytes(SCAN_BLOCKS, 99, 0), 31, true, false)
+    let lost = try_scan(1, scan_bytes(8, 99, 0), 31, false, false)
+    let spent = std.perf.now_ns() - before
+    for r in [finished.last, lost.last] { assert r is .Map { state } && state.elapsed_ns > 0 && state.elapsed_ns <= spent }
+}
+
 test "a scan that never starts says why and blames no disk" {
     let declined = try_scan(99, [], 1, true, false)
     assert declined.closes == 0 && declined.last is .NotStarted { why } && why == ElevationFailure.Declined

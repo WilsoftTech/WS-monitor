@@ -88,6 +88,7 @@ priv fn draw_scan_state(p: Palette, mut v: ui.View<AppMsg>, state: wilsoft_stora
     note(p, mut v, "result", wilsoft_storage.scan_result_label(state))
     if bad > 0 { note(p, mut v, "link", "Errors can also come from the cable, the port or a USB enclosure.") }
     kv_row(p, mut v, "done", "Progress", "${state.percent()}%, ${plain_number(state.done)} of ${plain_number(state.plan.count)} blocks")
+    kv_row(p, mut v, "time", if state.stop == wilsoft_storage.ScanStop.Running { "Time so far" } else { "Time taken" }, format_uptime(state.elapsed_ns / NS_PER_SEC))
     kv_row(p, mut v, "bytes", "Data read", format_bytes_iec(state.bytes_read))
     kv_row(p, mut v, "slowest", "Slowest block", "${state.slowest_micros / 1000} ms")
     scan_map(p, mut v, state.cells, width)

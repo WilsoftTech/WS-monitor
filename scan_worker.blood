@@ -123,9 +123,11 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
     let rest: std.bytes.Bytes = std.bytes.Bytes.new()
     let state: Option<wilsoft_storage.ScanState> = .None
     let told_ns: u64 = 0
+    let began_ns: u64 = 0
     loop {
         if l.ctl.unwanted() {
             let .Some(s) = state else { return .CancelledEarly }
+            s.elapsed_ns = std.perf.now_ns() - began_ns
             s.end(.Cancelled)
             return .Map { state: s }
         }
@@ -133,6 +135,7 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
             .Ok(n) => n
             .Err(e) => {
                 let .Some(s) = state else { return .NotStarted { why: e.why } }
+                s.elapsed_ns = std.perf.now_ns() - began_ns
                 s.end(.Lost)
                 return .Map { state: s }
             }
@@ -142,7 +145,10 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
         if state is .None && rest.len() >= wilsoft_storage.SCAN_HEADER_BYTES {
             at = wilsoft_storage.SCAN_HEADER_BYTES
             match wilsoft_storage.read_scan_header(rest.view_of()[0..at], r.disk, r.mode, r.fingerprint) {
-                wilsoft_storage.ScanStart.Ready { plan } => state = .Some(wilsoft_storage.ScanState.new(plan))
+                wilsoft_storage.ScanStart.Ready { plan } => {
+                    state = .Some(wilsoft_storage.ScanState.new(plan))
+                    began_ns = std.perf.now_ns()
+                }
                 other => return .NotScanned { start: other }
             }
         }
@@ -153,8 +159,9 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
                 if record is .Ok(x) { s.add(x) } else { s.end(.BadRecord) }
                 at += wilsoft_storage.SCAN_RECORD_BYTES
             }
-            if s.stop != wilsoft_storage.ScanStop.Running { return .Map { state: s } }
             let now_ns = std.perf.now_ns()
+            s.elapsed_ns = now_ns - began_ns
+            if s.stop != wilsoft_storage.ScanStop.Running { return .Map { state: s } }
             if now_ns - told_ns >= SCAN_REPORT_NS {
                 told_ns = now_ns
                 // A picture that does not fit in the queue is replaced by the next one.

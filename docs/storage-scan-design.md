@@ -56,6 +56,8 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 | Any unreadable or unanswered block | Problems found, with counts, and advice to back up |
 | Stopped early | How far it got. Never a verdict on the disk |
 
+The page also shows the time taken, counted from when the disk was ready, without the wait for permission. It was added after the two live scans below and has not yet been seen in a live scan.
+
 Response times are shown, not judged: slow is not bad. A flash disk may answer quickly for blocks that hold no data, without reading its memory cells. Through USB, an error can come from the cable or enclosure, and the page must say so.
 
 ## Built so far
@@ -128,4 +130,3 @@ That error probably comes from the other USB disk, not from the stick. Windows l
 1. Live: Stop during a scan, and a scan of the NVMe disk.
 2. Unplugging a disk during a scan, and a disk with real errors.
 3. The computer may go to sleep during a long full scan. Nothing prevents that yet.
-4. The page does not show how long a scan took, so live records lack it.
