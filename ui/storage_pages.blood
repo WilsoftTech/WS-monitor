@@ -172,6 +172,14 @@ pub fn error_group_label(g: wilsoft_storage.NvmeErrorGroup) -> str {
     "${g.count} ${if g.count == 1 { "entry" } else { "entries" }}, newest is number ${plain_number(g.newest.number)}$place"
 }
 
+/// Why there is no error log, in plain words. The probe prints the technical reason.
+pub fn error_log_problem(r: wilsoft_storage.Reply<Vec<wilsoft_storage.NvmeError>>, bus: wilsoft_storage.BusKind) -> str {
+    match r {
+        wilsoft_storage.Reply.Malformed { error } => if error is .Truncated { .. } { "the drive's answer was incomplete" } else { "the drive's answer could not be understood" }
+        wilsoft_storage.Reply.Value { .. } | wilsoft_storage.Reply.Refused { .. } => wilsoft_storage.reply_status(r, bus)
+    }
+}
+
 priv fn draw_error_log(p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
     let .Some(r) = d.nvme else { return }
     card(p, mut v, "errors", "DRIVE ERROR LOG") { mut v =>
@@ -186,7 +194,7 @@ priv fn draw_error_log(p: Palette, d: wilsoft_storage.PhysicalDisk, mut v: ui.Vi
                 if groups.len() > 8 { note(p, mut v, "more", "${groups.len() - 8} older kinds of error are not shown.") }
                 note(p, mut v, "explain", "The latest errors the drive recorded, by cause. It gives them numbers but no dates, and they do not affect the verdict.")
             }
-            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => note(p, mut v, "refused", "The error log could not be read: ${wilsoft_storage.reply_status(r.errors, wilsoft_storage.disk_bus(d))}. This says nothing about the disk's condition.")
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => note(p, mut v, "refused", "The error log could not be read: ${error_log_problem(r.errors, wilsoft_storage.disk_bus(d))}. This says nothing about the disk's condition.")
         }
     }
 }

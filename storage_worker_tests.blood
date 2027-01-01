@@ -257,6 +257,12 @@ test "error log rows name the newest entry and a sector only when known" {
     assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 1 }) == "1 entry, newest is number 1\u{A0}234"
 }
 
+test "a missing error log is explained in plain words" {
+    assert error_log_problem(.Malformed { error: .Truncated { need: 48, have: 20 } }, .Nvme) == "the drive's answer was incomplete"
+    assert error_log_problem(.Malformed { error: .BadLength { at: 8 } }, .Nvme) == "the drive's answer could not be understood"
+    assert error_log_problem(.Refused { win32: 1 }, .Nvme) == "Unsupported (Windows error 1)"
+}
+
 test "firmware behind a usb enclosure is not presented as the drive's" {
     let s = StorageState.new()
     let d = stick("p1", "SN-1", 1)
