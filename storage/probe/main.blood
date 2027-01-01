@@ -299,7 +299,9 @@ fn run_health() -> u8 needs { wilsoft_storage.StorageDevice, wilsoft_storage.Dev
     for d in wilsoft_storage.discover()?.disks {
         say(wilsoft_storage.disk_title(d))?
         let .Some(r) = d.nvme else {
-            say("  Not checked: health can only be read from NVMe disks so far")?
+            if wilsoft_storage.smart_can_be_asked(d) {
+                say("  Not checked here: this disk needs administrator permission. Use Read S.M.A.R.T. data on its page in the desktop app.")?
+            } else { say("  Health cannot be read from this kind of device, which says nothing about its condition.")? }
             continue
         }
         let verdict = wilsoft_storage.judge_nvme(r)
