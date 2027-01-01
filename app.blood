@@ -259,7 +259,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
                     while disks.try_recv() is .Ok(update) { s.storage.ingest(move update) }
                     while answers.try_recv() is .Ok(answer) { s.storage.finish_smart(move answer) }
-                    while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(move update) }
+                    while scans.updates.try_recv() is .Ok(update) { s.storage.ingest_scan(move update, std.perf.now_ns()) }
                     disk_ctl.set_viewing(s.active_nav == NavSection.Storage)
                     if s.storage.drives_changed(s.telemetry.volumes) { disk_ctl.request_refresh() }
                     s.now_ns = std.perf.now_ns()
@@ -277,7 +277,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
                 AppMsg.StartScan { path, mode } => {
                     if s.storage.begin_scan(path, mode) is .Some(request) {
                         scans.ctl.allow()
-                        if scans.asks.try_send(request).is_err() { s.storage.scan = .None }
+                        if scans.asks.try_send(request).is_err() { s.storage.abandon_scan() }
                     }
                 }
                 AppMsg.CancelScan => scans.ctl.cancel()

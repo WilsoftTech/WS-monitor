@@ -143,7 +143,7 @@ test "one scan runs at a time and blocks health readings by the helper" {
     assert s.scanning()
     assert s.begin_scan("b", .Quick) is .None
     assert s.begin_smart("b") is .None
-    s.ingest_scan(.CancelledEarly)
+    s.ingest_scan(.CancelledEarly, 1)
     assert !s.scanning()
     assert s.begin_scan("b", .Full) is .Some(_)
 }
@@ -160,6 +160,68 @@ test "a replaced disk does not inherit a scan" {
     assert s.scan_of(scan_disk("a", "SN-1")) is .Some(_)
     assert s.scan_of(scan_disk("a", "SN-9")) is .None
     assert s.scan_of(scan_disk("b", "SN-1")) is .None
+}
+
+/// A finished scan that read `count` blocks.
+fn ended_scan(count: u64) -> ScanReport { try_scan(1, scan_bytes(count, 99, 0), 4096, false, false).last }
+
+fn blocks_shown(s: StorageState, path: str, serial: str) -> Option<u64> {
+    if s.scan_of(scan_disk(path, serial)) is .Some(v) && v.report is .Some(r) && r is .Map { state } { .Some(state.done) } else { .None }
+}
+
+test "each disk keeps its own last scan" {
+    let s = scan_state()
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.ingest_scan(ended_scan(SCAN_BLOCKS), 10)
+    assert s.begin_scan("b", .Full) is .Some(_)
+    assert s.scanning()
+    assert blocks_shown(s, "a", "SN-1") == .Some(SCAN_BLOCKS)
+    s.ingest_scan(ended_scan(5), 20)
+    assert blocks_shown(s, "a", "SN-1") == .Some(SCAN_BLOCKS)
+    assert blocks_shown(s, "b", "SN-2") == .Some(5u64)
+    // A new scan of the first disk replaces only that disk's result.
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.ingest_scan(ended_scan(7), 30)
+    assert s.scans.len() == 2
+    assert blocks_shown(s, "a", "SN-1") == .Some(7u64)
+    assert blocks_shown(s, "b", "SN-2") == .Some(5u64)
+    assert s.scan_of(scan_disk("a", "SN-1")) is .Some(v) && v.at_ns == 30 && v.earlier is .None
+}
+
+test "a scan without a result does not erase the one before it" {
+    let s = scan_state()
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.ingest_scan(ended_scan(9), 10)
+    for again in 0..2u64 {
+        let _ = again
+        assert s.begin_scan("a", .Full) is .Some(_)
+        s.ingest_scan(.NotStarted { why: .Declined }, 20)
+        assert s.scan_of(scan_disk("a", "SN-1")) is .Some(v) && v.report is .Some(r) && r is .NotStarted { .. } && v.earlier is .Some(k) && k.state.done == 9 && k.ended_ns == 10
+    }
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.abandon_scan()
+    assert !s.scanning()
+    assert blocks_shown(s, "a", "SN-1") == .Some(9u64)
+}
+
+test "an abandoned first scan leaves nothing behind" {
+    let s = scan_state()
+    s.abandon_scan()
+    assert s.begin_scan("a", .Full) is .Some(_)
+    s.abandon_scan()
+    assert !s.scanning() && s.scans.len() == 0
+}
+
+test "the number of kept scans is limited" {
+    let s = scan_state()
+    for i in 0..SCANS_KEPT_MAX + 3 {
+        s.ingest(found(move [scan_disk("p$i", "SN-$i")]))
+        assert s.begin_scan("p$i", .Quick) is .Some(_)
+        s.ingest_scan(.CancelledEarly, i)
+    }
+    assert s.scans.len() == SCANS_KEPT_MAX
+    assert s.scan_of(scan_disk("p0", "SN-0")) is .None
+    assert s.scan_of(scan_disk("p${SCANS_KEPT_MAX + 2}", "SN-${SCANS_KEPT_MAX + 2}")) is .Some(_)
 }
 
 test "the scan task delivers a last report and stops" {

@@ -173,6 +173,12 @@ priv fn follow_scan(scan: u64, r: ScanRequest, l: ScanLink) -> ScanReport needs 
     }
 }
 
+/// The result of a scan that has ended.
+pub struct KeptScan {
+    pub state: wilsoft_storage.ScanState
+    pub ended_ns: u64
+}
+
 /// The scan shown on a disk's page. `fingerprint` contains the serial number: never display it.
 pub struct ScanView {
     pub path: str
@@ -180,7 +186,14 @@ pub struct ScanView {
     pub mode: wilsoft_storage.ScanMode
     /// `.None` until the helper answers.
     pub report: Option<ScanReport>
+    /// When the last report arrived.
+    pub at_ns: u64
+    /// The result before this scan, until this one has a result of its own. A declined prompt must not erase it.
+    pub earlier: Option<KeptScan>
 }
+
+/// Results are kept for this many disks. The oldest goes first.
+pub const SCANS_KEPT_MAX: u64 = 32
 
 pub fn scan_report_ended(r: ScanReport) -> bool {
     match r {
@@ -189,9 +202,18 @@ pub fn scan_report_ended(r: ScanReport) -> bool {
     }
 }
 
+priv fn ScanView.is_for(v: ScanView, path: str, fingerprint: str) -> bool { v.path == path && v.fingerprint == fingerprint }
+
+/// What to keep when another scan of the same disk begins.
+priv fn ScanView.result(v: ScanView) -> Option<KeptScan> {
+    if v.report is .Some(r) && r is .Map { state } { return .Some(KeptScan { state: state.clone(), ended_ns: v.at_ns }) }
+    v.earlier.clone()
+}
+
+/// Only the newest scan can still be running.
 pub fn StorageState.scanning(s: StorageState) -> bool {
-    let .Some(view) = s.scan else { return false }
-    let .Some(r) = view.report else { return true }
+    if s.scans.len() == 0 { return false }
+    let .Some(r) = s.scans[s.scans.len() - 1].report else { return true }
     !scan_report_ended(r)
 }
 
@@ -204,17 +226,32 @@ pub fn StorageState.begin_scan(mut s: StorageState, path: str, mode: wilsoft_sto
     if !wilsoft_storage.scan_can_be_asked(d) { return .None }
     let .Some(number) = d.number else { return .None }
     let request = ScanRequest { path: path.clone(), fingerprint: d.id.fingerprint.clone(), disk: number, mode: mode }
-    s.scan = .Some(ScanView { path: path.clone(), fingerprint: d.id.fingerprint.clone(), mode: mode, report: .None })
+    let earlier: Option<KeptScan> = .None
+    let others: Vec<ScanView> = []
+    for v in s.scans { if v.is_for(path, d.id.fingerprint) { earlier = v.result() } else { others.push(v.clone()) } }
+    let from = if others.len() >= SCANS_KEPT_MAX { others.len() + 1 - SCANS_KEPT_MAX } else { 0 }
+    s.scans = others[from..others.len()].to_vec()
+    s.scans.push(ScanView { path: path.clone(), fingerprint: d.id.fingerprint.clone(), mode: mode, report: .None, at_ns: 0, earlier: earlier })
     .Some(request)
 }
 
-pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport) {
-    let .Some(view) = s.scan else { return }
-    s.scan = .Some(ScanView { path: view.path.clone(), fingerprint: view.fingerprint.clone(), mode: view.mode, report: .Some(r) })
+/// Takes back a scan that could not be handed to its task.
+pub fn StorageState.abandon_scan(mut s: StorageState) {
+    if (try s.scans.pop()) is .Ok(v) && v.earlier is .Some(k) {
+        s.scans.push(ScanView { path: v.path.clone(), fingerprint: v.fingerprint.clone(), mode: k.state.plan.mode, report: .Some(.Map { state: k.state.clone() }), at_ns: k.ended_ns, earlier: .None })
+    }
 }
 
-/// The scan of this disk. A replacement in the same place does not inherit it.
+pub fn StorageState.ingest_scan(mut s: StorageState, move r: ScanReport, now_ns: u64) {
+    if s.scans.len() == 0 { return }
+    let i = s.scans.len() - 1
+    if r is .Map { .. } { s.scans[i].earlier = .None }
+    s.scans[i].at_ns = now_ns
+    s.scans[i].report = .Some(r)
+}
+
+/// The last scan of this disk. A replacement in the same place does not inherit it.
 pub fn StorageState.scan_of(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> Option<ScanView> {
-    let .Some(view) = s.scan else { return .None }
-    if view.path == d.id.path && view.fingerprint == d.id.fingerprint { .Some(view.clone()) } else { .None }
+    for v in s.scans { if v.is_for(d.id.path, d.id.fingerprint) { return .Some(v.clone()) } }
+    .None
 }

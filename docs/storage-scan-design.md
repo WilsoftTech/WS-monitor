@@ -46,6 +46,7 @@ Each read is unbuffered and can be cancelled. After 10 seconds without an answer
 5. The scan stops when the disk disappears, when Windows refuses a read for another reason, or when a record does not match.
 6. It also stops after 100 problem blocks, or 3 unanswered in a row.
 7. Any disk may be scanned, including the one Windows runs from. That page adds a note that the computer may feel slow.
+8. The last scan of each disk stays on its page until the next scan of that disk, or until the app closes. A scan that never started, for example because permission was declined, leaves the earlier result in place. Nothing is saved to a file.
 
 ## Wording
 
@@ -148,3 +149,4 @@ How quickly the helper ended after Stop was pressed was not measured here. With 
 1. Live: a scan of the NVMe disk.
 2. Unplugging a disk during a scan, and a disk with real errors.
 3. The computer may go to sleep during a long full scan. Nothing prevents that yet.
+4. When a disk is unplugged its page closes, so the result of a scan it interrupts can be seen only after the disk is connected again.

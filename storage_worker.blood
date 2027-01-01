@@ -101,12 +101,13 @@ pub struct StorageState {
     /// Device path of the disk being read with elevation. Only one is read at a time.
     pub smart_busy: Option<str>
     /// The running scan, or the last one. Only one runs at a time.
-    pub scan: Option<ScanView>
+    /// The last scan of each disk, newest last. Kept until the app closes.
+    pub scans: Vec<ScanView>
     priv drives: str
 }
 
 pub fn StorageState.new() -> StorageState {
-    StorageState { inventory: .None, history: wilsoft_storage.DeviceHistory.new(), health: CollectorHealth.new(), watching: true, last_error: 0, selected: .None, show_serials: false, smart: [], smart_busy: .None, scan: .None, drives: "" }
+    StorageState { inventory: .None, history: wilsoft_storage.DeviceHistory.new(), health: CollectorHealth.new(), watching: true, last_error: 0, selected: .None, show_serials: false, smart: [], smart_busy: .None, scans: [], drives: "" }
 }
 
 /// A failed pass keeps the previous picture, so a passing error does not look like every disk being removed.

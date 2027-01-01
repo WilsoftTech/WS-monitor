@@ -106,7 +106,14 @@ pub fn draw_scan(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.St
         if mine is .Some(view) {
             if view.report is .Some(r) {
                 if scan_problem(r) is .Some(text) { note(p, mut v, "problem", text) }
-                if r is .Map { state } { draw_scan_state(p, mut v, state, l.width - CARD_PAD * 2.0 - 2.0) }
+                let width = l.width - CARD_PAD * 2.0 - 2.0
+                if r is .Map { state } {
+                    if scan_report_ended(r) { note(p, mut v, "ended", "Ended ${ago_label(s.now_ns, view.at_ns)}. Kept until the next scan of this disk, or until the app closes.") }
+                    draw_scan_state(p, mut v, state, width)
+                } else if view.earlier is .Some(k) {
+                    note(p, mut v, "earlier", "The result below is from the scan before that, which ended ${ago_label(s.now_ns, k.ended_ns)}.")
+                    draw_scan_state(p, mut v, k.state, width)
+                }
             } else {
                 note(p, mut v, "waiting", "Waiting for permission and for the disk to answer.")
             }
