@@ -1,0 +1,219 @@
+namespace wilsoft_storage
+
+/// Identity strings and bus type. An empty string means the device did not report that field.
+pub struct DeviceIdentity {
+    pub vendor: str
+    pub model: str
+    pub firmware: str
+    pub serial: str
+    pub bus: BusKind
+    pub removable: bool
+}
+
+/// A string inside a `STORAGE_DEVICE_DESCRIPTOR`, located by an offset the driver supplied.
+priv fn offset_string(b: [u8], field: u64) -> str fails { ParseError } {
+    let at = read_u32(b, field)?.to_u64()
+    if at == 0 || at == 0xFFFFFFFF { return "" }
+    if at >= b.len() { fail .BadLength { at: field } }
+    read_ascii(b, at, b.len() - at)?
+}
+
+pub fn parse_device_descriptor(b: [u8]) -> DeviceIdentity fails { ParseError } {
+    need_bytes(b, 0, 36)?
+    let size = read_u32(b, 4)?.to_u64()
+    if size < 36 { fail .BadLength { at: 4 } }
+    // The stated size must be fully present: a cut-off serial would be a wrong identity.
+    need_bytes(b, 0, size)?
+    let d = b[0..size]
+    DeviceIdentity {
+        vendor: offset_string(d, 12)?
+        model: offset_string(d, 16)?
+        firmware: offset_string(d, 20)?
+        serial: offset_string(d, 24)?
+        bus: bus_from_win32(read_u32(d, 28)?)
+        removable: d[10] != 0
+    }
+}
+
+/// `true` for rotating disks, `false` for solid-state ones.
+pub fn parse_seek_penalty(b: [u8]) -> bool fails { ParseError } {
+    read_u8(b, 8)? != 0
+}
+
+@derive(Copy, Eq)
+pub struct SectorSizes {
+    pub logical: u32
+    pub physical: u32
+}
+
+pub fn is_sector_size(v: u32) -> bool {
+    v >= 512 && v <= 65536 && (v & (v - 1)) == 0
+}
+
+pub fn parse_alignment(b: [u8]) -> SectorSizes fails { ParseError } {
+    let logical = read_u32(b, 16)?
+    let physical = read_u32(b, 20)?
+    if !is_sector_size(logical) { fail .BadLength { at: 16 } }
+    if !is_sector_size(physical) || physical < logical { fail .BadLength { at: 20 } }
+    SectorSizes { logical: logical, physical: physical }
+}
+
+@derive(Copy, Eq)
+pub struct DiskGeometry {
+    pub sector_bytes: u32
+    pub capacity_bytes: u64
+}
+
+pub fn parse_geometry(b: [u8]) -> DiskGeometry fails { ParseError } {
+    let sector = read_u32(b, 20)?
+    let capacity = read_size(b, 24)?
+    if !is_sector_size(sector) { fail .BadLength { at: 20 } }
+    DiskGeometry { sector_bytes: sector, capacity_bytes: capacity }
+}
+
+/// `partition` is `.None` for a whole disk.
+@derive(Copy, Eq)
+pub struct DeviceNumber {
+    pub device_type: u32
+    pub disk: u32
+    pub partition: Option<u32>
+}
+
+pub fn parse_device_number(b: [u8]) -> DeviceNumber fails { ParseError } {
+    let part = read_u32(b, 8)?
+    DeviceNumber {
+        device_type: read_u32(b, 0)?
+        disk: read_u32(b, 4)?
+        partition: if part == std.u32.MAX { .None } else { .Some(part) }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PartitionStyle {
+    Mbr
+    Gpt
+    Raw
+}
+
+/// The type is an MBR type byte or a lower-case GPT type GUID, as text.
+pub struct Partition {
+    pub number: u32
+    pub offset_bytes: u64
+    pub length_bytes: u64
+    pub type_id: str
+}
+
+pub struct DriveLayout {
+    pub style: PartitionStyle
+    pub partitions: Vec<Partition>
+}
+
+priv fn push_hex_byte(mut s: str, v: u8) {
+    let digits = "0123456789abcdef"
+    s.push_byte(digits.byte((v >> 4).to_u64()) & 127)
+    s.push_byte(digits.byte((v & 15).to_u64()) & 127)
+}
+
+/// A Windows GUID as text. Its first three fields are little-endian.
+pub fn read_guid(b: [u8], at: u64) -> str fails { ParseError } {
+    need_bytes(b, at, 16)?
+    let order: [u64; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    let out = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        push_hex_byte(mut out, b[at + order[i]])
+    }
+    out
+}
+
+pub fn parse_layout(b: [u8]) -> DriveLayout fails { ParseError } {
+    let style: PartitionStyle = match read_u32(b, 0)? {
+        0 => .Mbr
+        1 => .Gpt
+        2 => .Raw
+        _ => fail .BadSignature
+    }
+    let count = read_u32(b, 4)?.to_u64()
+    // Bounds the count before multiplying, and refuses a table that was cut off.
+    if count > 1024 { fail .BadLength { at: 4 } }
+    need_bytes(b, 0, 48 + count * 144)?
+    let parts: Vec<Partition> = []
+    for i in 0..count {
+        let at = 48 + i * 144
+        let length = read_size(b, at + 16)?
+        // Unused MBR slots are reported with no length.
+        if length == 0 { continue }
+        let offset = read_size(b, at + 8)?
+        let type_id = if style is .Gpt {
+            read_guid(b, at + 32)?
+        } else {
+            let t = "0x"
+            push_hex_byte(mut t, b[at + 32])
+            t
+        }
+        parts.push(Partition { number: read_u32(b, at + 24)?, offset_bytes: offset, length_bytes: length, type_id: type_id })
+    }
+    DriveLayout { style: style, partitions: parts }
+}
+
+/// One run of a volume on one physical disk. A spanned volume has several.
+@derive(Copy, Eq)
+pub struct VolumeExtent {
+    pub disk: u32
+    pub offset_bytes: u64
+    pub length_bytes: u64
+}
+
+pub fn parse_extents(b: [u8]) -> Vec<VolumeExtent> fails { ParseError } {
+    let count = read_u32(b, 0)?.to_u64()
+    if count > 1024 { fail .BadLength { at: 0 } }
+    need_bytes(b, 0, 8 + count * 24)?
+    let out: Vec<VolumeExtent> = []
+    for i in 0..count {
+        let at = 8 + i * 24
+        out.push(VolumeExtent { disk: read_u32(b, at)?, offset_bytes: read_size(b, at + 8)?, length_bytes: read_size(b, at + 16)? })
+    }
+    out
+}
+
+/// The partition that holds an extent, matched by position. Drive letters play no part.
+pub fn partition_for_extent(layout: DriveLayout, e: VolumeExtent) -> Option<u32> {
+    for p in layout.partitions {
+        if e.offset_bytes >= p.offset_bytes {
+            let inside = e.offset_bytes - p.offset_bytes
+            if inside <= p.length_bytes && e.length_bytes <= p.length_bytes - inside { return .Some(p.number) }
+        }
+    }
+    .None
+}
+
+/// Degrees Celsius. Limits are `.None` when the device does not publish them.
+@derive(Copy, Eq)
+pub struct DeviceTemperature {
+    pub current_c: i32
+    pub warning_c: Option<i32>
+    pub critical_c: Option<i32>
+}
+
+/// Windows marks a temperature it does not know with the lowest 16-bit value.
+priv fn read_temperature(b: [u8], at: u64) -> Option<i32> fails { ParseError } {
+    let raw = read_u16(b, at)?
+    if raw == 0x8000 { return .None }
+    let wide = raw.to_i32()
+    .Some(if wide >= 0x8000 { wide - 0x10000 } else { wide })
+}
+
+/// The first sensor is the device's composite temperature. `.None` if it is not reported.
+pub fn parse_temperature(b: [u8]) -> Option<DeviceTemperature> fails { ParseError } {
+    if read_u16(b, 12)? == 0 { return .None }
+    need_bytes(b, 24, 16)?
+    let .Some(now) = read_temperature(b, 26)? else { return .None }
+    // A limit of zero means "not published" on real devices.
+    let critical = read_temperature(b, 8)?
+    let warning = read_temperature(b, 10)?
+    .Some(DeviceTemperature {
+        current_c: now
+        warning_c: if warning is .Some(w) && w > 0 { .Some(w) } else { .None }
+        critical_c: if critical is .Some(c) && c > 0 { .Some(c) } else { .None }
+    })
+}

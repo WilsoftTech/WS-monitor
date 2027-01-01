@@ -1,0 +1,9 @@
+// Read-only feasibility probe for the storage library (Phase S01).
+Package {
+    name: "wilsoft_storage_probe"
+    version: "0.1.0"
+    entry: "wilsoft_storage_probe.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "wilsoft_storage", allow_ffi: true, caps: [] }]
+}

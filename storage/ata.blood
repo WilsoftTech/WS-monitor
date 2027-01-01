@@ -1,0 +1,173 @@
+namespace wilsoft_storage
+
+/// How far an attribute's name can be trusted. ATA never standardised attribute meanings.
+@derive(Copy, Eq)
+pub enum NameSource {
+    /// Used the same way by most vendors, but not guaranteed.
+    Conventional
+    Unknown
+}
+
+/// One S.M.A.R.T. attribute exactly as the drive reported it. `raw` is the vendor's own 48-bit
+/// value: it is never converted here, because its format depends on the vendor.
+pub struct SmartAttribute {
+    pub id: u8
+    pub name: str
+    pub name_source: NameSource
+    pub prefailure: bool
+    pub current: u8
+    pub worst: u8
+    pub raw: u64
+}
+
+priv fn conventional_name(id: u8) -> Option<str> {
+    match id {
+        1 => .Some("Read error rate")
+        3 => .Some("Spin-up time")
+        4 => .Some("Start/stop count")
+        5 => .Some("Reallocated sector count")
+        7 => .Some("Seek error rate")
+        9 => .Some("Power-on time")
+        10 => .Some("Spin retry count")
+        12 => .Some("Power cycle count")
+        187 => .Some("Reported uncorrectable errors")
+        188 => .Some("Command timeout")
+        193 => .Some("Load/unload cycle count")
+        194 => .Some("Temperature")
+        197 => .Some("Current pending sector count")
+        198 => .Some("Offline uncorrectable sectors")
+        199 => .Some("Interface CRC errors")
+        _ => .None
+    }
+}
+
+priv fn checksum_ok(b: [u8]) -> bool {
+    let sum: u64 = 0
+    for i in 0..512 { sum += b[i].to_u64() }
+    sum % 256 == 0
+}
+
+/// SMART READ DATA: up to 30 attributes of 12 bytes, then a checksum in the last byte.
+pub fn parse_smart_data(b: [u8]) -> Vec<SmartAttribute> fails { ParseError } {
+    need_bytes(b, 0, 512)?
+    if !checksum_ok(b) { fail .BadChecksum }
+    let out: Vec<SmartAttribute> = []
+    for i in 0..30 {
+        let at = 2 + i * 12
+        let id = b[at]
+        if id == 0 { continue }
+        let name = conventional_name(id)
+        out.push(SmartAttribute {
+            id: id
+            name_source: if name.is_some() { .Conventional } else { .Unknown }
+            name: name ?? "Unknown attribute"
+            prefailure: read_u16(b, at + 1)? & 1 != 0
+            current: b[at + 3]
+            worst: b[at + 4]
+            raw: read_u32(b, at + 5)?.to_u64() | (read_u16(b, at + 9)?.to_u64() << 32)
+        })
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub struct SmartThreshold {
+    pub id: u8
+    pub threshold: u8
+}
+
+pub fn parse_smart_thresholds(b: [u8]) -> Vec<SmartThreshold> fails { ParseError } {
+    need_bytes(b, 0, 512)?
+    if !checksum_ok(b) { fail .BadChecksum }
+    let out: Vec<SmartThreshold> = []
+    for i in 0..30 {
+        let at = 2 + i * 12
+        if b[at] != 0 { out.push(SmartThreshold { id: b[at], threshold: b[at + 1] }) }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum ThresholdState {
+    Above
+    FailedBefore
+    FailingNow
+    /// The drive publishes no usable threshold or value, so nothing can be concluded.
+    NoThreshold
+}
+
+pub fn threshold_state(a: SmartAttribute, limits: [SmartThreshold]) -> ThresholdState {
+    for t in limits {
+        if t.id == a.id {
+            // 00h always passes, FEh and FFh are reserved; normalized values run from 1 to 253.
+            if t.threshold == 0 || t.threshold > 253 || a.current == 0 || a.current > 253 { return .NoThreshold }
+            if a.current <= t.threshold { return .FailingNow }
+            if a.worst != 0 && a.worst <= t.threshold { return .FailedBefore }
+            return .Above
+        }
+    }
+    .NoThreshold
+}
+
+@derive(Copy, Eq)
+pub enum Rotation {
+    SolidState
+    Rpm { value: u16 }
+    NotReported
+}
+
+pub struct AtaIdentity {
+    pub model: str
+    pub firmware: str
+    pub serial: str
+    pub sectors: u64
+    pub sizes: SectorSizes
+    pub rotation: Rotation
+    pub smart_supported: bool
+    pub smart_enabled: bool
+}
+
+/// ATA strings hold two characters per word, high byte first.
+priv fn ata_string(b: [u8], word: u64, words: u64) -> str fails { ParseError } {
+    need_bytes(b, word * 2, words * 2)?
+    let swapped: Vec<u8> = Vec.with_capacity(words * 2)
+    for i in word..word + words {
+        swapped.push(b[i * 2 + 1])
+        swapped.push(b[i * 2])
+    }
+    read_ascii(swapped.view_of(), 0, words * 2)?
+}
+
+pub fn parse_ata_identify(b: [u8]) -> AtaIdentity fails { ParseError } {
+    need_bytes(b, 0, 512)?
+    // The checksum is optional, and present only when this signature byte is set.
+    if b[510] == 0xA5 && !checksum_ok(b) { fail .BadChecksum }
+    let logical: u32 = 512
+    let physical: u32 = 512
+    let w106 = read_u16(b, 212)?
+    if w106 & 0xC000 == 0x4000 {
+        if w106 & 0x1000 != 0 {
+            let words = read_u32(b, 234)?
+            if words > 32768 { fail .BadLength { at: 234 } }
+            logical = words * 2
+        }
+        physical = logical
+        if w106 & 0x2000 != 0 { physical = logical << (w106 & 15).to_u32() }
+    }
+    if !is_sector_size(logical) { fail .BadLength { at: 234 } }
+    if !is_sector_size(physical) { fail .BadLength { at: 212 } }
+    let w83 = read_u16(b, 166)?
+    let sets_valid = w83 & 0xC000 == 0x4000
+    let lba48 = sets_valid && w83 & 0x0400 != 0
+    let speed = read_u16(b, 434)?
+    AtaIdentity {
+        model: ata_string(b, 27, 20)?
+        firmware: ata_string(b, 23, 4)?
+        serial: ata_string(b, 10, 10)?
+        sectors: if lba48 { read_u64(b, 200)? } else { read_u32(b, 120)?.to_u64() }
+        sizes: SectorSizes { logical: logical, physical: physical }
+        rotation: if speed == 1 { .SolidState } else if speed >= 0x0401 && speed <= 0xFFFE { .Rpm { value: speed } } else { .NotReported }
+        smart_supported: sets_valid && read_u16(b, 164)? & 1 != 0
+        smart_enabled: sets_valid && read_u16(b, 170)? & 1 != 0
+    }
+}

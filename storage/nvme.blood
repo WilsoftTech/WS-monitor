@@ -1,0 +1,149 @@
+namespace wilsoft_storage
+
+/// The payload of a `STORAGE_PROTOCOL_DATA_DESCRIPTOR`. Both the offset and the length come from
+/// the driver, so both are checked against the bytes that actually arrived.
+pub fn protocol_payload(b: [u8], want: u64) -> Vec<u8> fails { ParseError } {
+    need_bytes(b, 0, 48)?
+    if read_u32(b, 0)? != 48 || read_u32(b, 4)? != 48 { fail .BadSignature }
+    let offset = read_u32(b, 24)?.to_u64()
+    let length = read_u32(b, 28)?.to_u64()
+    if offset < 40 { fail .BadLength { at: 24 } }
+    if length < want { fail .BadLength { at: 28 } }
+    let at = 8 + offset
+    need_bytes(b, at, want)?
+    b[at..at + want].to_vec()
+}
+
+/// NVMe critical warning bits. Any set bit is a warning from the controller itself.
+@derive(Copy, Eq)
+pub struct NvmeWarnings {
+    pub raw: u8
+    pub spare_low: bool
+    pub temperature: bool
+    pub reliability_degraded: bool
+    pub read_only: bool
+    pub backup_failed: bool
+}
+
+/// SMART / Health Information log (log page 02h). It describes the controller, not a namespace,
+/// so a drive with several namespaces still has exactly one.
+pub struct NvmeHealth {
+    pub warnings: NvmeWarnings
+    /// `.None` when the controller reports zero kelvin, which means no reading.
+    pub temperature_c: Option<i32>
+    pub spare_pct: u8
+    pub spare_threshold_pct: u8
+    /// Share of rated endurance used. It may pass 100 and does not predict a failure date.
+    pub percentage_used: u8
+    pub data_units_read: Counter128
+    pub data_units_written: Counter128
+    pub host_reads: Counter128
+    pub host_writes: Counter128
+    pub busy_minutes: Counter128
+    pub power_cycles: Counter128
+    pub power_on_hours: Counter128
+    pub unsafe_shutdowns: Counter128
+    pub media_errors: Counter128
+    pub error_log_entries: Counter128
+    pub warning_temp_minutes: u32
+    pub critical_temp_minutes: u32
+    /// Sensors 1 to 8 in order. `.None` is a sensor the drive does not have.
+    pub sensors_c: Vec<Option<i32>>
+}
+
+pub fn kelvin_to_celsius(k: u16) -> Option<i32> {
+    if k == 0 { .None } else { .Some(k.to_i32() - 273) }
+}
+
+pub fn parse_nvme_health(b: [u8]) -> NvmeHealth fails { ParseError } {
+    need_bytes(b, 0, 512)?
+    let w = b[0]
+    let sensors: Vec<Option<i32>> = []
+    for i in 0..8 { sensors.push(kelvin_to_celsius(read_u16(b, 200 + i * 2)?)) }
+    NvmeHealth {
+        warnings: NvmeWarnings {
+            raw: w
+            spare_low: w & 1 != 0
+            temperature: w & 2 != 0
+            reliability_degraded: w & 4 != 0
+            read_only: w & 8 != 0
+            backup_failed: w & 16 != 0
+        }
+        temperature_c: kelvin_to_celsius(read_u16(b, 1)?)
+        spare_pct: b[3]
+        spare_threshold_pct: b[4]
+        percentage_used: b[5]
+        data_units_read: read_u128(b, 32)?
+        data_units_written: read_u128(b, 48)?
+        host_reads: read_u128(b, 64)?
+        host_writes: read_u128(b, 80)?
+        busy_minutes: read_u128(b, 96)?
+        power_cycles: read_u128(b, 112)?
+        power_on_hours: read_u128(b, 128)?
+        unsafe_shutdowns: read_u128(b, 144)?
+        media_errors: read_u128(b, 160)?
+        error_log_entries: read_u128(b, 176)?
+        warning_temp_minutes: read_u32(b, 192)?
+        critical_temp_minutes: read_u32(b, 196)?
+        sensors_c: sensors
+    }
+}
+
+/// One NVMe data unit is 1000 blocks of 512 bytes, whatever the sector size. `.None` on overflow.
+pub fn data_units_to_bytes(units: Counter128) -> Option<u64> {
+    let .Some(n) = units.exact() else { return .None }
+    checked_mul(n, 512_000)
+}
+
+pub struct NvmeController {
+    pub vendor_id: u16
+    pub serial: str
+    pub model: str
+    pub firmware: str
+    /// Zero on controllers that predate NVMe 1.2.
+    pub version: u32
+    pub warning_c: Option<i32>
+    pub critical_c: Option<i32>
+    pub total_capacity: Counter128
+    pub namespace_limit: u32
+}
+
+pub fn parse_nvme_controller(b: [u8]) -> NvmeController fails { ParseError } {
+    need_bytes(b, 0, 4096)?
+    NvmeController {
+        vendor_id: read_u16(b, 0)?
+        serial: read_ascii(b, 4, 20)?
+        model: read_ascii(b, 24, 40)?
+        firmware: read_ascii(b, 64, 8)?
+        version: read_u32(b, 80)?
+        warning_c: kelvin_to_celsius(read_u16(b, 266)?)
+        critical_c: kelvin_to_celsius(read_u16(b, 268)?)
+        total_capacity: read_u128(b, 280)?
+        namespace_limit: read_u32(b, 516)?
+    }
+}
+
+@derive(Copy, Eq)
+pub struct NvmeNamespace {
+    pub size_blocks: u64
+    pub capacity_blocks: u64
+    pub used_blocks: u64
+    pub block_bytes: u64
+}
+
+pub fn parse_nvme_namespace(b: [u8]) -> NvmeNamespace fails { ParseError } {
+    need_bytes(b, 0, 4096)?
+    // Bits 0-3 of FLBAS select the format; bits 5-6 extend it when there are more than 16 formats.
+    let flbas = b[26]
+    let low = (flbas & 15).to_u64()
+    let index = if b[25] > 15 { low | (((flbas >> 5) & 3).to_u64() << 4) } else { low }
+    if index > b[25].to_u64() { fail .BadLength { at: 26 } }
+    let shift = b[128 + index * 4 + 2]
+    if shift < 9 || shift > 16 { fail .BadLength { at: 128 + index * 4 + 2 } }
+    NvmeNamespace {
+        size_blocks: read_u64(b, 0)?
+        capacity_blocks: read_u64(b, 8)?
+        used_blocks: read_u64(b, 16)?
+        block_bytes: 1u64 << shift.to_u64()
+    }
+}

@@ -1,0 +1,43 @@
+# Storage Device Compatibility
+
+Only tested devices have results. "Not tested" makes no prediction.
+
+## Tested
+
+| | Internal NVMe SSD |
+|---|---|
+| Model, firmware | Phison M8512GV7ECS-E152, EHFMC0.0 |
+| Connection | NVMe, Microsoft driver stack, standard user |
+| Identity, capacity, sectors, partitions | Supported |
+| Temperature | Supported, with warning (83 °C) and critical (85 °C) limits |
+| NVMe health log and Identify | Supported |
+| Failure prediction | Unsupported (error 1) |
+| Surface scan, benchmark | Not tested |
+
+Model, size, sector sizes, media type, bus and all four partitions matched the Windows `Get-PhysicalDisk` and `Get-Partition` output. Namespace size × sector size equals the Windows capacity exactly.
+
+Health values were not compared with another tool. CrystalDiskInfo and smartctl are not installed, and Windows returned no reliability counters to a standard user.
+
+## Not tested
+
+| Device | Expected difficulty |
+|---|---|
+| SATA SSD, mechanical disk | S.M.A.R.T. needs elevation. Sleeping disks must not be woken |
+| USB hard disk, USB SSD, NVMe enclosure | Depends on the bridge |
+| USB flash drive, SD card | Usually no health data |
+| SAS, RAID, Storage Spaces | Controller may hide the disks |
+| Virtual and network storage | Limited diagnostics |
+
+## Status values
+
+| Status | Meaning |
+|---|---|
+| Supported | The device answered and the reply was valid |
+| Unsupported | The device or driver does not offer this |
+| Permission denied | Windows requires more rights |
+| Driver restricted | The request failed below Windows for another reason |
+| Bridge restricted | A USB enclosure or its driver refused |
+| Not tested | No attempt was made |
+| Temporarily unavailable | Not ready, busy or disconnected |
+
+The mapping from Windows errors to these values is in `storage/capability.blood`. It is provisional until USB hardware has been tested.

@@ -1,0 +1,100 @@
+namespace wilsoft_storage
+
+@derive(Copy, Eq)
+pub enum UsbSpeed {
+    Low
+    Full
+    High
+    Super
+    SuperPlus
+    Unknown { code: u8 }
+}
+
+pub fn usb_speed_label(s: UsbSpeed) -> str {
+    match s {
+        UsbSpeed.Low => "Low speed (1.5 Mbit/s)"
+        UsbSpeed.Full => "Full speed (12 Mbit/s)"
+        UsbSpeed.High => "High speed (480 Mbit/s)"
+        UsbSpeed.Super => "SuperSpeed (5 Gbit/s)"
+        UsbSpeed.SuperPlus => "SuperSpeedPlus (10 Gbit/s or more)"
+        UsbSpeed.Unknown { code } => "Unknown speed ($code)"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct UsbDeviceInfo {
+    /// Binary-coded decimal: 0x0320 is USB 3.2.
+    pub usb_version: u16
+    pub class: u8
+    pub subclass: u8
+    pub protocol: u8
+    pub vendor_id: u16
+    pub product_id: u16
+}
+
+pub fn parse_usb_device_descriptor(b: [u8]) -> UsbDeviceInfo fails { ParseError } {
+    need_bytes(b, 0, 18)?
+    if b[0] != 18 { fail .BadLength { at: 0 } }
+    if b[1] != 1 { fail .BadSignature }
+    UsbDeviceInfo {
+        usb_version: read_u16(b, 2)?
+        class: b[4]
+        subclass: b[5]
+        protocol: b[6]
+        vendor_id: read_u16(b, 8)?
+        product_id: read_u16(b, 10)?
+    }
+}
+
+@derive(Copy, Eq)
+pub struct UsbPort {
+    pub port: u32
+    pub device: UsbDeviceInfo
+    pub speed: UsbSpeed
+    pub is_hub: bool
+}
+
+/// `USB_NODE_CONNECTION_INFORMATION_EX`, a packed structure. `.None` for an empty port.
+pub fn parse_usb_port(b: [u8]) -> Option<UsbPort> fails { ParseError } {
+    need_bytes(b, 0, 35)?
+    if read_u32(b, 31)? != 1 { return .None }
+    .Some(UsbPort {
+        port: read_u32(b, 0)?
+        device: parse_usb_device_descriptor(b[4..22])?
+        speed: match b[23] { 0 => .Low, 1 => .Full, 2 => .High, 3 => .Super, other => .Unknown { code: other } }
+        is_hub: b[24] != 0
+    })
+}
+
+@derive(Copy, Eq)
+pub struct UsbLink {
+    pub running_super: bool
+    pub capable_super: bool
+    pub running_super_plus: bool
+    pub capable_super_plus: bool
+}
+
+pub fn parse_usb_link(b: [u8]) -> UsbLink fails { ParseError } {
+    let f = read_u32(b, 12)?
+    UsbLink {
+        running_super: f & 1 != 0
+        capable_super: f & 2 != 0
+        running_super_plus: f & 4 != 0
+        capable_super_plus: f & 8 != 0
+    }
+}
+
+/// The older query never reports more than `High` or `Super`, so the newer flags take priority.
+pub fn negotiated_speed(port: UsbPort, link: UsbLink) -> UsbSpeed {
+    if link.running_super_plus { .SuperPlus } else if link.running_super { .Super } else { port.speed }
+}
+
+/// `true` when the device could run faster than it does, for example in a USB 2.0 socket.
+pub fn link_is_reduced(link: UsbLink) -> bool {
+    (link.capable_super && !link.running_super) || (link.capable_super_plus && !link.running_super_plus)
+}
+
+pub fn parse_hub_port_count(b: [u8]) -> u32 fails { ParseError } {
+    if read_u32(b, 0)? != 0 { fail .BadSignature }
+    read_u8(b, 6)?.to_u32()
+}

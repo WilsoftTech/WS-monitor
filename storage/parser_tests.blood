@@ -1,0 +1,366 @@
+namespace wilsoft_storage
+
+/// Every parser must refuse every shorter version of a valid reply.
+fn refuses_all_prefixes(full: [u8], parses: ([u8]) -> bool) -> bool {
+    for n in 0..full.len() { if parses(full[0..n]) { return false } }
+    parses(full)
+}
+
+test "byte readers check bounds without overflowing" {
+    let b: [u8; 4] = [0x78u8, 0x56u8, 0x34u8, 0x12u8]
+    assert read_u32(b, 0)? == 0x12345678
+    assert (try read_u32(b, 1)).is_err()
+    assert (try read_u8(b, std.u64.MAX)).is_err()
+    assert (try need_bytes(b, std.u64.MAX, std.u64.MAX)).is_err()
+}
+
+test "negative sizes are refused" {
+    let b = zeros(8)
+    b.put_u64_le(0, 0xFFFFFFFFFFFFFFFF)
+    assert (try read_size(b.view_of(), 0)).is_err()
+}
+
+test "device descriptor gives trimmed identity" {
+    let b = fixture_descriptor(17, "SN-1")
+    let d = parse_device_descriptor(b.view_of())?
+    assert d.vendor == "ACME"
+    assert d.model == "Test Disk 1000"
+    assert d.firmware == "FW01"
+    assert d.serial == "SN-1"
+    assert d.bus == BusKind.Nvme
+    assert d.removable
+    assert refuses_all_prefixes(b.view_of()) { x => (try parse_device_descriptor(x)).is_ok() }
+}
+
+test "a missing serial stays empty" {
+    assert parse_device_descriptor(fixture_descriptor(7, "").view_of())?.serial == ""
+}
+
+test "a descriptor string offset outside the reply is refused" {
+    let b = fixture_descriptor(7, "X")
+    b.put_u32_le(24, 5000)
+    assert (try parse_device_descriptor(b.view_of())).is_err()
+    let c = fixture_descriptor(7, "X")
+    c.put_u32_le(4, 5000)
+    assert (try parse_device_descriptor(c.view_of())).is_err()
+}
+
+test "control characters in device strings are replaced" {
+    let b = fixture_descriptor(7, "A\u{1b}[2J")
+    assert parse_device_descriptor(b.view_of())?.serial == "A?[2J"
+}
+
+test "geometry reports capacity beyond 32 bits and refuses odd sectors" {
+    let b = zeros(32)
+    b.put_u32_le(20, 4096)
+    b.put_u64_le(24, 20_000_588_955_648)
+    assert parse_geometry(b.view_of())?.capacity_bytes == 20_000_588_955_648
+    b.put_u32_le(20, 1000)
+    assert (try parse_geometry(b.view_of())).is_err()
+    b.put_u32_le(20, 0)
+    assert (try parse_geometry(b.view_of())).is_err()
+}
+
+test "sector sizes are validated as a pair" {
+    let b = zeros(28)
+    b.put_u32_le(16, 512)
+    b.put_u32_le(20, 4096)
+    assert parse_alignment(b.view_of())? == SectorSizes { logical: 512, physical: 4096 }
+    b.put_u32_le(16, 4096)
+    b.put_u32_le(20, 512)
+    assert (try parse_alignment(b.view_of())).is_err()
+}
+
+test "device number separates whole disks from partitions" {
+    let b = zeros(12)
+    b.put_u32_le(4, 3)
+    b.put_u32_le(8, std.u32.MAX)
+    assert parse_device_number(b.view_of())?.partition == .None
+    b.put_u32_le(8, 2)
+    assert parse_device_number(b.view_of())?.partition == .Some(2u32)
+}
+
+test "gpt layout is parsed and truncated tables are refused" {
+    let b = zeros(48 + 2 * 144)
+    b.put_u32_le(0, 1)
+    b.put_u32_le(4, 2)
+    put_partition(mut b, 0, 1, 1_048_576, 1000)
+    b.put_u32_le(48 + 32, 0xC12A7328)
+    b.put_u16_le(48 + 36, 0xF81F)
+    put_partition(mut b, 1, 2, 2_097_152, 5_000_000_000)
+    let l = parse_layout(b.view_of())?
+    assert l.style == PartitionStyle.Gpt
+    assert l.partitions.len() == 2
+    assert l.partitions[0].type_id == "c12a7328-f81f-0000-0000-000000000000"
+    assert refuses_all_prefixes(b.view_of()) { x => (try parse_layout(x)).is_ok() }
+    b.put_u32_le(4, std.u32.MAX)
+    assert (try parse_layout(b.view_of())).is_err()
+}
+
+test "empty mbr slots are skipped" {
+    let b = zeros(48 + 4 * 144)
+    b.put_u32_le(4, 4)
+    put_partition(mut b, 0, 1, 1_048_576, 1000)
+    put_u8(mut b, 48 + 32, 0x0C)
+    let l = parse_layout(b.view_of())?
+    assert l.partitions.len() == 1
+    assert l.partitions[0].type_id == "0x0c"
+}
+
+test "a spanned volume maps to a partition on each disk" {
+    let b = zeros(8 + 2 * 24)
+    b.put_u32_le(0, 2)
+    b.put_u32_le(8, 0)
+    b.put_u64_le(16, 1000)
+    b.put_u64_le(24, 500)
+    b.put_u32_le(32, 1)
+    b.put_u64_le(40, 9000)
+    b.put_u64_le(48, 500)
+    let e = parse_extents(b.view_of())?
+    assert e.len() == 2
+    assert e[1].disk == 1
+    let layout = DriveLayout { style: .Gpt, partitions: [Partition { number: 3, offset_bytes: 1000, length_bytes: 500, type_id: "" }] }
+    assert partition_for_extent(layout, e[0]) == .Some(3u32)
+    assert partition_for_extent(layout, e[1]) == .None
+    b.put_u32_le(0, 3)
+    assert (try parse_extents(b.view_of())).is_err()
+}
+
+test "an extent that overruns its partition is not matched" {
+    let layout = DriveLayout { style: .Gpt, partitions: [Partition { number: 1, offset_bytes: 1000, length_bytes: 500, type_id: "" }] }
+    assert partition_for_extent(layout, VolumeExtent { disk: 0, offset_bytes: 1400, length_bytes: 200 }) == .None
+    assert partition_for_extent(layout, VolumeExtent { disk: 0, offset_bytes: 1400, length_bytes: std.u64.MAX }) == .None
+}
+
+test "temperature handles negatives and missing values" {
+    let b = zeros(40)
+    b.put_u16_le(8, 85)
+    b.put_u16_le(12, 1)
+    b.put_u16_le(26, 0xFFFB)
+    let .Some(t) = parse_temperature(b.view_of())? else { assert false; return }
+    assert t.current_c == -5
+    assert t.critical_c == .Some(85i32)
+    assert t.warning_c == .None
+    b.put_u16_le(26, 0x8000)
+    assert parse_temperature(b.view_of())? == .None
+    b.put_u16_le(12, 0)
+    assert parse_temperature(b.view_of())? == .None
+}
+
+test "nvme health log fields" {
+    let b = fixture_health()
+    put_u8(mut b, 0, 0b0000_0101)
+    let h = parse_nvme_health(b.view_of())?
+    assert h.warnings.spare_low
+    assert h.warnings.reliability_degraded
+    assert !h.warnings.read_only
+    assert h.temperature_c == .Some(40i32)
+    assert h.spare_pct == 100
+    assert h.percentage_used == 7
+    assert h.power_cycles.exact() == .Some(42u64)
+    assert h.power_on_hours.exact() == .Some(1234u64)
+    assert h.unsafe_shutdowns.exact() == .Some(5u64)
+    assert h.media_errors.exact() == .Some(3u64)
+    assert h.warning_temp_minutes == 17
+    assert h.critical_temp_minutes == 4
+    assert h.sensors_c[0] == .Some(41i32)
+    assert h.sensors_c[1] == .None
+    assert refuses_all_prefixes(b.view_of()) { x => (try parse_nvme_health(x)).is_ok() }
+}
+
+test "nvme endurance above 100 percent is kept" {
+    let b = fixture_health()
+    put_u8(mut b, 5, 255)
+    assert parse_nvme_health(b.view_of())?.percentage_used == 255
+}
+
+test "nvme counters never overflow" {
+    let b = fixture_health()
+    assert data_units_to_bytes(parse_nvme_health(b.view_of())?.data_units_written) == .Some(512_000_000u64)
+    b.put_u64_le(48, std.u64.MAX)
+    assert data_units_to_bytes(parse_nvme_health(b.view_of())?.data_units_written) == .None
+    b.put_u64_le(48, 0)
+    b.put_u64_le(56, 1)
+    let wide = parse_nvme_health(b.view_of())?.data_units_written
+    assert wide == Counter128 { lo: 0, hi: 1 }
+    assert wide.exact() == .None
+}
+
+test "protocol envelope trusts no offset or length" {
+    let h = fixture_health()
+    let b = fixture_envelope(h.view_of())
+    assert protocol_payload(b.view_of(), 512)?.len() == 512
+    assert refuses_all_prefixes(b.view_of()) { x => (try protocol_payload(x, 512)).is_ok() }
+    b.put_u32_le(24, std.u32.MAX)
+    assert (try protocol_payload(b.view_of(), 512)).is_err()
+    b.put_u32_le(24, 8)
+    assert (try protocol_payload(b.view_of(), 512)).is_err()
+    b.put_u32_le(24, 40)
+    b.put_u32_le(28, 64)
+    assert (try protocol_payload(b.view_of(), 512)).is_err()
+    b.put_u32_le(28, 512)
+    b.put_u32_le(0, 40)
+    assert (try protocol_payload(b.view_of(), 512)).is_err()
+}
+
+test "nvme identify structures" {
+    let c = zeros(4096)
+    put_text(mut c, 4, "SERIAL              ")
+    put_text(mut c, 24, "Model X")
+    c.put_u16_le(266, 356)
+    c.put_u32_le(516, 2)
+    let info = parse_nvme_controller(c.view_of())?
+    assert info.serial == "SERIAL"
+    assert info.model == "Model X"
+    assert info.warning_c == .Some(83i32)
+    assert info.critical_c == .None
+    assert info.namespace_limit == 2
+
+    let n = zeros(4096)
+    n.put_u64_le(0, 1000)
+    put_u8(mut n, 25, 1)
+    put_u8(mut n, 26, 1)
+    put_u8(mut n, 130, 9)
+    put_u8(mut n, 134, 12)
+    assert parse_nvme_namespace(n.view_of())?.block_bytes == 4096
+    put_u8(mut n, 26, 2)
+    assert (try parse_nvme_namespace(n.view_of())).is_err()
+    put_u8(mut n, 26, 1)
+    put_u8(mut n, 134, 63)
+    assert (try parse_nvme_namespace(n.view_of())).is_err()
+}
+
+test "smart attributes keep raw values and unknown names" {
+    let b = zeros(512)
+    put_attribute(mut b, 0, 5, 0x33, 90, 80, 24)
+    put_attribute(mut b, 3, 231, 0x12, 97, 97, 0xFFFFFFFF)
+    b.put_u16_le(2 + 3 * 12 + 9, 0xFFFF)
+    fix_checksum(mut b)
+    let a = parse_smart_data(b.view_of())?
+    assert a.len() == 2
+    assert a[0].name == "Reallocated sector count"
+    assert a[0].prefailure
+    assert a[0].raw == 24
+    assert a[1].name_source == NameSource.Unknown
+    assert a[1].raw == 0xFFFFFFFFFFFF
+    assert refuses_all_prefixes(b.view_of()) { x => (try parse_smart_data(x)).is_ok() }
+    put_u8(mut b, 100, 1)
+    assert (try parse_smart_data(b.view_of())).is_err()
+}
+
+fn attribute(id: u8, current: u8, worst: u8) -> SmartAttribute {
+    SmartAttribute { id: id, name: "", name_source: .Unknown, prefailure: true, current: current, worst: worst, raw: 0 }
+}
+
+test "smart thresholds decide only when they can" {
+    let b = zeros(512)
+    put_u8(mut b, 2, 5)
+    put_u8(mut b, 3, 50)
+    put_u8(mut b, 14, 9)
+    fix_checksum(mut b)
+    let t = parse_smart_thresholds(b.view_of())?
+    assert t.len() == 2
+    assert threshold_state(attribute(5, 90, 90), t.view_of()) == ThresholdState.Above
+    assert threshold_state(attribute(5, 90, 40), t.view_of()) == ThresholdState.FailedBefore
+    assert threshold_state(attribute(5, 50, 50), t.view_of()) == ThresholdState.FailingNow
+    assert threshold_state(attribute(9, 1, 1), t.view_of()) == ThresholdState.NoThreshold
+    assert threshold_state(attribute(77, 1, 1), t.view_of()) == ThresholdState.NoThreshold
+    assert threshold_state(attribute(5, 0, 0), t.view_of()) == ThresholdState.NoThreshold
+}
+
+test "ata identify decodes swapped strings and sector sizes" {
+    let b = zeros(512)
+    put_text(mut b, 54, "eTtsD si k")
+    b.put_u16_le(164, 1)
+    b.put_u16_le(166, 0x4400)
+    b.put_u16_le(170, 1)
+    b.put_u64_le(200, 7_814_037_168)
+    b.put_u16_le(212, 0x6003)
+    b.put_u16_le(434, 7200)
+    let d = parse_ata_identify(b.view_of())?
+    assert d.model == "Test Disk"
+    assert d.sectors == 7_814_037_168
+    assert d.sizes == SectorSizes { logical: 512, physical: 4096 }
+    assert d.rotation == Rotation.Rpm { value: 7200 }
+    assert d.smart_supported && d.smart_enabled
+    b.put_u16_le(434, 1)
+    assert parse_ata_identify(b.view_of())?.rotation == Rotation.SolidState
+    put_u8(mut b, 510, 0xA5)
+    assert (try parse_ata_identify(b.view_of())).is_err()
+}
+
+test "ata identify refuses impossible sector sizes" {
+    let b = zeros(512)
+    b.put_u16_le(212, 0x5000)
+    b.put_u32_le(234, std.u32.MAX)
+    assert (try parse_ata_identify(b.view_of())).is_err()
+    b.put_u32_le(234, 0)
+    assert (try parse_ata_identify(b.view_of())).is_err()
+}
+
+test "usb port identity and empty ports" {
+    let b = fixture_usb_port(2, 1)
+    let .Some(p) = parse_usb_port(b.view_of())? else { assert false; return }
+    assert p.port == 4
+    assert p.device.vendor_id == 0x1234
+    assert p.device.product_id == 0xABCD
+    assert p.device.usb_version == 0x0320
+    assert p.speed == UsbSpeed.High
+    assert refuses_all_prefixes(b.view_of()) { x => (try parse_usb_port(x)).is_ok() }
+    assert parse_usb_port(fixture_usb_port(0, 0).view_of())? == .None
+    put_u8(mut b, 4, 9)
+    assert (try parse_usb_port(b.view_of())).is_err()
+}
+
+test "a usb 3 device in a usb 2 port is reported as reduced" {
+    let .Some(p) = parse_usb_port(fixture_usb_port(2, 1).view_of())? else { assert false; return }
+    let b = zeros(16)
+    b.put_u32_le(12, 2)
+    let slow = parse_usb_link(b.view_of())?
+    assert link_is_reduced(slow)
+    assert negotiated_speed(p, slow) == UsbSpeed.High
+    b.put_u32_le(12, 15)
+    let fast = parse_usb_link(b.view_of())?
+    assert !link_is_reduced(fast)
+    assert negotiated_speed(p, fast) == UsbSpeed.SuperPlus
+}
+
+test "random replies never trap a parser" (seed: u64) {
+    let x = seed * 2_654_435_761 + 12345
+    let rounds: u64 = 0
+    for _round in 0..40 {
+        x = (x % 4_294_967_291) * 48271 % 4_294_967_291
+        let b: Vec<u8> = []
+        for _i in 0..x % 4400 {
+            x = x * 48271 % 4_294_967_291
+            // Mostly zero bytes, so that length and count fields often look plausible.
+            b.push(if x % 3 == 0 { ((x >> 8) & 255).to_u8() } else { 0 })
+        }
+        let v = b.view_of()
+        let _ = (try parse_device_descriptor(v)).is_ok()
+        let _ = (try parse_seek_penalty(v)).is_ok()
+        let _ = (try parse_alignment(v)).is_ok()
+        let _ = (try parse_geometry(v)).is_ok()
+        let _ = (try parse_device_number(v)).is_ok()
+        let _ = (try parse_layout(v)).is_ok()
+        let _ = (try parse_extents(v)).is_ok()
+        let _ = (try parse_temperature(v)).is_ok()
+        let _ = (try protocol_payload(v, 512)).is_ok()
+        let _ = (try parse_nvme_health(v)).is_ok()
+        let _ = (try parse_nvme_controller(v)).is_ok()
+        let _ = (try parse_nvme_namespace(v)).is_ok()
+        let _ = (try parse_ata_identify(v)).is_ok()
+        let _ = (try parse_usb_port(v)).is_ok()
+        let _ = (try parse_usb_link(v)).is_ok()
+        let _ = (try parse_hub_port_count(v)).is_ok()
+        // A valid checksum lets the S.M.A.R.T. parsers get past their first check.
+        if b.len() >= 512 {
+            let s = std.bytes.Bytes.from_vec(b.slice(0, 512))
+            fix_checksum(mut s)
+            let _ = parse_smart_data(s.view_of())?
+            let _ = parse_smart_thresholds(s.view_of())?
+        }
+        rounds += 1
+    }
+    assert rounds == 40
+}

@@ -1,0 +1,15 @@
+// Storage diagnostics library. It has no host capabilities of its own: parsing is pure, and the
+// only way to reach a device is the `StorageDevice` service, whose bridge opens devices without read or write access.
+Package {
+    name: "wilsoft_storage"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["wst_*"]
+        windows: Link {
+            c_sources: ["storage_native.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["kernel32", "setupapi"]
+        }
+    }
+}

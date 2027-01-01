@@ -29,6 +29,7 @@
 | `ui/theme.blood`, `ui/components.blood`, `ui/charts.blood` | Palettes, reusable components, charts |
 | `ui/view.blood`, `ui/pages.blood` | Window shell and one function per page |
 | `report.blood`, `live_check.blood`, `bench/` | Diagnostics and benchmarks |
+| `storage/`, `storage/probe/` | Storage diagnostics library and probe; see `docs/storage-architecture.md`. Not used by the programs yet |
 
 ## Data Flow
 

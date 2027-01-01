@@ -1,0 +1,271 @@
+namespace wilsoft_storage_probe
+
+const USAGE: str = """
+Usage: storage_probe <mode>
+  --list    Disks, partitions, volumes and USB ports, with each diagnostic's support status
+  --check   Cross-checks live replies against each other
+Add --show-serials to print serial numbers, which are hidden by default.
+This program only reads device information. It opens no device for reading or writing data.
+"""
+
+fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+/// Runs a query and a parser, keeping the three outcomes apart: a reading, a refusal, a bad reply.
+@derive(Copy)
+enum Reply<T> {
+    Value { value: T }
+    Refused { win32: u32 }
+    Malformed { error: wilsoft_storage.ParseError }
+}
+
+fn ask<T>(h: wilsoft_storage.DeviceHandle, q: wilsoft_storage.DeviceQuery, parse: ([u8]) -> Result<T, wilsoft_storage.ParseError>) -> Reply<T> needs { wilsoft_storage.StorageDevice } {
+    let raw = h.ask(q) catch { wilsoft_storage.DeviceError { win32 } => return .Refused { win32: win32 } }
+    match parse(raw.view_of()) { .Ok(v) => .Value { value: v }, .Err(e) => .Malformed { error: e } }
+}
+
+fn status<T>(r: Reply<T>, bus: wilsoft_storage.BusKind) -> str {
+    match r {
+        Reply.Value { .. } => "Supported"
+        Reply.Refused { win32 } => "${wilsoft_storage.capability_label(wilsoft_storage.capability_from_error(win32, bus))} (Windows error $win32)"
+        Reply.Malformed { error } => "Reply refused: ${wilsoft_storage.parse_error_label(error)}"
+    }
+}
+
+fn counter(c: wilsoft_storage.Counter128) -> str {
+    if c.exact() is .Some(v) { "$v" } else { "more than 64 bits" }
+}
+
+fn celsius(t: Option<i32>) -> str {
+    if t is .Some(v) { "$v C" } else { "not reported" }
+}
+
+fn hex16(v: u16) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(v.to_u64(), 4, .Lower)
+    b.into_str_lossy()
+}
+
+fn health_payload(b: [u8]) -> wilsoft_storage.NvmeHealth fails { wilsoft_storage.ParseError } {
+    wilsoft_storage.parse_nvme_health(wilsoft_storage.protocol_payload(b, 512)?.view_of())?
+}
+
+fn controller_payload(b: [u8]) -> wilsoft_storage.NvmeController fails { wilsoft_storage.ParseError } {
+    wilsoft_storage.parse_nvme_controller(wilsoft_storage.protocol_payload(b, 4096)?.view_of())?
+}
+
+fn namespace_payload(b: [u8]) -> wilsoft_storage.NvmeNamespace fails { wilsoft_storage.ParseError } {
+    wilsoft_storage.parse_nvme_namespace(wilsoft_storage.protocol_payload(b, 4096)?.view_of())?
+}
+
+fn predicted_failure(b: [u8]) -> bool fails { wilsoft_storage.ParseError } {
+    wilsoft_storage.read_u32(b, 0)? != 0
+}
+
+fn print_disk(h: wilsoft_storage.DeviceHandle, serials: bool) needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError } {
+    let bus: wilsoft_storage.BusKind = .Other { code: 0 }
+    let identity = ask(h, .Identity, { b => try wilsoft_storage.parse_device_descriptor(b) })
+    match identity {
+        Reply.Value { value: d } => {
+            bus = d.bus
+            say("  Model       ${d.model}")?
+            say("  Firmware    ${d.firmware}")?
+            say("  Serial      ${if d.serial.is_empty() { "not reported" } else if serials { d.serial } else { "reported (hidden)" }}")?
+            say("  Bus         ${wilsoft_storage.bus_label(d.bus)}, removable: ${d.removable}")?
+        }
+        Reply.Refused { .. } | Reply.Malformed { .. } => say("  Identity    ${status(identity, bus)}")?
+    }
+    let geometry = ask(h, .Geometry, { b => try wilsoft_storage.parse_geometry(b) })
+    if geometry is .Value { value: g } { say("  Capacity    ${g.capacity_bytes} bytes")? } else { say("  Capacity    ${status(geometry, bus)}")? }
+    let sizes = ask(h, .Alignment, { b => try wilsoft_storage.parse_alignment(b) })
+    if sizes is .Value { value: s } { say("  Sectors     ${s.logical} logical, ${s.physical} physical")? } else { say("  Sectors     ${status(sizes, bus)}")? }
+    let seek = ask(h, .SeekPenalty, { b => try wilsoft_storage.parse_seek_penalty(b) })
+    if seek is .Value { value: rotating } { say("  Media       ${if rotating { "rotating" } else { "solid state" }}")? } else { say("  Media       ${status(seek, bus)}")? }
+    let layout = ask(h, .Layout, { b => try wilsoft_storage.parse_layout(b) })
+    if layout is .Value { value: l } {
+        for p in l.partitions { say("  Partition   ${p.number}: offset ${p.offset_bytes}, ${p.length_bytes} bytes, type ${p.type_id}")? }
+    } else { say("  Partitions  ${status(layout, bus)}")? }
+
+    say("  Diagnostics")?
+    let temp = ask(h, .Temperature, { b => try wilsoft_storage.parse_temperature(b) })
+    say("    Temperature             ${status(temp, bus)}")?
+    if temp is .Value { value: reading } {
+        if reading is .Some(t) { say("      ${t.current_c} C, warning ${celsius(t.warning_c)}, critical ${celsius(t.critical_c)}")? } else { say("      not reported")? }
+    }
+    let predict = ask(h, .PredictFailure, { b => try predicted_failure(b) })
+    say("    Failure prediction      ${status(predict, bus)}")?
+    if predict is .Value { value: failing } { say("      predicts failure: $failing")? }
+    let health = ask(h, .NvmeHealth, { b => try health_payload(b) })
+    say("    NVMe health log         ${status(health, bus)}")?
+    if health is .Value { value: n } {
+        say("      critical warning bits ${n.warnings.raw}, temperature ${celsius(n.temperature_c)}")?
+        say("      spare ${n.spare_pct}% (threshold ${n.spare_threshold_pct}%), rated endurance used ${n.percentage_used}%")?
+        say("      data units read ${counter(n.data_units_read)}, written ${counter(n.data_units_written)}")?
+        say("      power-on hours ${counter(n.power_on_hours)}, power cycles ${counter(n.power_cycles)}, unsafe shutdowns ${counter(n.unsafe_shutdowns)}")?
+        say("      media errors ${counter(n.media_errors)}, error log entries ${counter(n.error_log_entries)}")?
+    }
+    say("    NVMe identify           ${status(ask(h, .NvmeController, { b => try controller_payload(b) }), bus)}")?
+    say("    ATA S.M.A.R.T.          Not tested (needs elevation, and no ATA disk was available)")?
+}
+
+fn print_usb_hub(h: wilsoft_storage.DeviceHandle) needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError } {
+    let info = ask(h, .UsbHubInfo, { b => try wilsoft_storage.parse_hub_port_count(b) })
+    let ports: u32 = 0
+    if info is .Value { value: n } { ports = n } else {
+        say("  ${status(info, .Usb)}")?
+        return
+    }
+    say("  $ports ports")?
+    for i in 0..ports.to_u64() {
+        let n = (i + 1).to_u32()
+        let port = ask(h, .UsbPortInfo { port: n }, { b => try wilsoft_storage.parse_usb_port(b) })
+        let link = ask(h, .UsbPortLink { port: n }, { b => try wilsoft_storage.parse_usb_link(b) })
+        if port is .Value { value: found } && found is .Some(p) {
+            let speed = p.speed
+            let note = ""
+            if link is .Value { value: l } {
+                speed = wilsoft_storage.negotiated_speed(p, l)
+                if wilsoft_storage.link_is_reduced(l) { note = ", below the device's maximum" }
+            }
+            say("  Port $n: ${hex16(p.device.vendor_id)}:${hex16(p.device.product_id)}, class ${p.device.class}, ${wilsoft_storage.usb_speed_label(speed)}$note")?
+        }
+    }
+}
+
+fn run_list(serials: bool) -> u8 needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
+    let classes: Vec<wilsoft_storage.DeviceClass> = [.Disk, .Volume, .UsbHub]
+    for class in classes {
+        let title = match class { wilsoft_storage.DeviceClass.Disk => "Disk", wilsoft_storage.DeviceClass.Volume => "Volume", wilsoft_storage.DeviceClass.UsbHub => "USB hub" }
+        let found = wilsoft_storage.StorageDevice.list(class)?
+        if found.total.to_u64() > found.paths.len() { say("$title: ${found.total.to_u64() - found.paths.len()} devices could not be listed")? }
+        for i in 0..found.paths.len() {
+            say("$title $i")?
+            let h = wilsoft_storage.open_device(found.paths[i].view_of()) catch { wilsoft_storage.DeviceError { win32 } => {
+                say("  could not be opened (Windows error $win32)")?
+                continue
+            } }
+            defer wilsoft_storage.close_device(move h)
+            match class {
+                wilsoft_storage.DeviceClass.Disk => print_disk(h, serials)?
+                wilsoft_storage.DeviceClass.Volume => {
+                    let extents = ask(h, .VolumeExtents, { b => try wilsoft_storage.parse_extents(b) })
+                    if extents is .Value { value: list } {
+                        for e in list { say("  on disk ${e.disk}: offset ${e.offset_bytes}, ${e.length_bytes} bytes")? }
+                    } else { say("  ${status(extents, .Other { code: 0 })}")? }
+                }
+                wilsoft_storage.DeviceClass.UsbHub => print_usb_hub(h)?
+            }
+        }
+    }
+    0u8
+}
+
+@derive(Copy)
+struct Tally {
+    passed: u64
+    failed: u64
+    skipped: u64
+}
+
+fn Tally.add(mut t: Tally, name: str, ok: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ok { t.passed += 1 } else { t.failed += 1 }
+    say("${if ok { "PASS" } else { "FAIL" }}  $name")?
+}
+
+fn Tally.skip(mut t: Tally, name: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.skipped += 1
+    say("SKIP  $name")?
+}
+
+/// Checks that independent sources agree about the same device.
+fn run_check() -> u8 needs { wilsoft_storage.StorageDevice, std.sys.Stdio } fails { std.sys.IoError, wilsoft_storage.DeviceError } {
+    let t = Tally { passed: 0, failed: 0, skipped: 0 }
+    let started = std.perf.now_ns()
+    let disks = wilsoft_storage.StorageDevice.list(.Disk)?
+    let layouts: Map<u32, wilsoft_storage.DriveLayout> = Map.new()
+    t.add("at least one disk was found", disks.paths.len() > 0)?
+    t.add("every disk path was read", disks.total.to_u64() == disks.paths.len())?
+    for i in 0..disks.paths.len() {
+        let h = wilsoft_storage.open_device(disks.paths[i].view_of())?
+        defer wilsoft_storage.close_device(move h)
+        let bus: wilsoft_storage.BusKind = .Other { code: 0 }
+        let model = ""
+        let identity = ask(h, .Identity, { b => try wilsoft_storage.parse_device_descriptor(b) })
+        if identity is .Value { value: d } {
+            bus = d.bus
+            model = d.model.clone()
+        }
+        t.add("disk $i: identity", identity is .Value { .. })?
+        let capacity: u64 = 0
+        let sector: u32 = 0
+        if ask(h, .Geometry, { b => try wilsoft_storage.parse_geometry(b) }) is .Value { value: g } {
+            capacity = g.capacity_bytes
+            sector = g.sector_bytes
+        }
+        t.add("disk $i: capacity is a whole number of sectors", capacity > 0 && capacity % sector.to_u64() == 0)?
+        let inside = false
+        if ask(h, .Layout, { b => try wilsoft_storage.parse_layout(b) }) is .Value { value: l } {
+            inside = true
+            for p in l.partitions { if p.offset_bytes > capacity || p.length_bytes > capacity - p.offset_bytes { inside = false } }
+            if ask(h, .Number, { b => try wilsoft_storage.parse_device_number(b) }) is .Value { value: n } { layouts.insert(n.disk, l) }
+        }
+        t.add("disk $i: every partition lies inside the disk", inside)?
+        if bus is .Nvme {
+            let agrees = false
+            if ask(h, .NvmeNamespace { id: 1 }, { b => try namespace_payload(b) }) is .Value { value: ns } {
+                agrees = wilsoft_storage.checked_mul(ns.size_blocks, ns.block_bytes) is .Some(bytes) && bytes == capacity
+            }
+            t.add("disk $i: NVMe namespace size equals the Windows capacity", agrees)?
+            t.add("disk $i: controller model matches Windows", ask(h, .NvmeController, { b => try controller_payload(b) }) is .Value { value: c } && c.model == model)?
+            let close = false
+            if ask(h, .NvmeHealth, { b => try health_payload(b) }) is .Value { value: n } && ask(h, .Temperature, { b => try wilsoft_storage.parse_temperature(b) }) is .Value { value: reading } {
+                if n.temperature_c is .Some(a) && reading is .Some(b) { close = a - b.current_c <= 3 && b.current_c - a <= 3 }
+            }
+            t.add("disk $i: health log and Windows temperature agree within 3 C", close)?
+        } else {
+            t.skip("disk $i: NVMe checks (bus is ${wilsoft_storage.bus_label(bus)})")?
+        }
+    }
+    let volumes = wilsoft_storage.StorageDevice.list(.Volume)?
+    for i in 0..volumes.paths.len() {
+        let h = wilsoft_storage.open_device(volumes.paths[i].view_of())?
+        defer wilsoft_storage.close_device(move h)
+        let extents = ask(h, .VolumeExtents, { b => try wilsoft_storage.parse_extents(b) })
+        if extents is .Value { value: list } {
+            let mapped = list.len() > 0
+            for e in list {
+                let hit = layouts.get_view(e.disk) is .Some(l) && wilsoft_storage.partition_for_extent(l, e).is_some()
+                if !hit { mapped = false }
+            }
+            t.add("volume $i: maps to a partition on a known disk", mapped)?
+        } else {
+            t.skip("volume $i: ${status(extents, .Other { code: 0 })}")?
+        }
+    }
+    let ms = (std.perf.now_ns() - started) / 1_000_000
+    t.add("discovery finished in under 2 seconds ($ms ms)", ms < 2000)?
+    say("${t.passed} passed, ${t.failed} failed, ${t.skipped} skipped")?
+    if t.failed == 0 { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { wilsoft_storage.StorageNative, wilsoft_storage.WindowsStorage } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 { args[0].clone() } else { "" }
+        let result = try {
+            match mode {
+                "--list" => run_list(args.contains("--show-serials"))?
+                "--check" => run_check()?
+                _ => {
+                    say(USAGE)?
+                    if mode == "--help" { 0u8 } else { 2u8 }
+                }
+            }
+        } catch { wilsoft_storage.DeviceError { win32 } => {
+            say("Windows refused the request (error $win32)")?
+            1u8
+        }, _ => ? }
+        result
+    }
+}

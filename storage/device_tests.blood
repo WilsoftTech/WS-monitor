@@ -1,0 +1,64 @@
+namespace wilsoft_storage
+
+/// A scripted device. Each query returns the same reply or the same error, and opens are balanced in `live`.
+layer ScriptedStorage(reply: Vec<u8>, error: u32, live: std.sync.Atomic<u64>): StorageDevice {
+    fn list(class: DeviceClass) -> DeviceList fails { DeviceError } {
+        let _ = class
+        DeviceList { paths: [], total: 0 }
+    }
+    fn open(path: [u16]) -> u64 fails { DeviceError } {
+        if path.len() == 0 { fail DeviceError { win32: 2 } }
+        let _ = live.fetch_add(1, std.sync.Ordering.Relaxed)
+        1
+    }
+    fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError } {
+        let _ = raw
+        let _ = q
+        if error != 0 { fail DeviceError { win32: error } }
+        reply.clone()
+    }
+    fn close(raw: u64) { let _ = live.fetch_sub(raw, std.sync.Ordering.Relaxed) }
+}
+
+fn read_model(path: [u16]) -> str needs { StorageDevice } fails { DeviceError, ParseError } {
+    let h = open_device(path)?
+    defer close_device(move h)
+    parse_device_descriptor(h.ask(.Identity)?.view_of())?.model
+}
+
+fn model_from(reply: Vec<u8>, error: u32, live: std.sync.Atomic<u64>) -> str {
+    let path: [u16; 2] = [65, 0]
+    provide { ScriptedStorage(reply, error, live) } {
+        read_model(path) catch { DeviceError { win32 } => "error $win32", ParseError.Truncated { need, have } => "short $need $have", ParseError.BadLength { at } => "bad length $at", ParseError.BadChecksum | ParseError.BadSignature => "bad format" }
+    }
+}
+
+test "a device is closed after success removal and a malformed reply" {
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    assert model_from(fixture_descriptor(7, "S").into_vec(), 0, live) == "Test Disk 1000"
+    assert model_from([], 1167, live) == "error 1167"
+    assert model_from([1, 2, 3], 0, live) == "short 36 3"
+    assert live.load(std.sync.Ordering.Relaxed) == 0
+}
+
+test "refusals are classified without blaming the disk" {
+    assert capability_from_error(5, .Nvme) == Capability.PermissionDenied
+    assert capability_from_error(1, .Nvme) == Capability.Unsupported
+    assert capability_from_error(1, .Usb) == Capability.BridgeRestricted
+    assert capability_from_error(1167, .Usb) == Capability.TemporarilyUnavailable
+    assert capability_from_error(1117, .Nvme) == Capability.DriverRestricted
+    assert capability_from_error(0, .Sata) == Capability.Supported
+}
+
+test "query codes are unique" {
+    let all: Vec<DeviceQuery> = [
+        .Identity, .SeekPenalty, .Alignment, .Temperature, .NvmeHealth, .NvmeController, .NvmeNamespace { id: 1 }
+        .Number, .Geometry, .Layout, .PredictFailure, .VolumeExtents, .UsbHubInfo, .UsbPortInfo { port: 1 }, .UsbPortLink { port: 1 }
+    ]
+    let seen: Set<u32> = Set.new()
+    for q in all {
+        let (op, _arg) = q.code()
+        assert seen.insert(op)
+    }
+    assert seen.len() == 15
+}

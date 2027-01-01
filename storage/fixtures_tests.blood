@@ -1,0 +1,96 @@
+namespace wilsoft_storage
+
+// Builders for synthetic device replies. Every value here is invented; none was read from hardware.
+
+fn zeros(n: u64) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(Vec.filled(n, 0)) }
+
+fn put_text(mut b: std.bytes.Bytes, at: u64, s: str) { b.copy_from_str(at, s, 0, s.len()) }
+
+fn put_u8(mut b: std.bytes.Bytes, at: u64, v: u8) {
+    let one: [u8; 1] = [v]
+    b.copy_from_slice(at, one, 0, 1)
+}
+
+fn fix_checksum(mut b: std.bytes.Bytes) {
+    put_u8(mut b, 511, 0)
+    let sum: u64 = 0
+    for i in 0..511 { sum += b.byte(i).to_u64() }
+    put_u8(mut b, 511, ((256 - sum % 256) % 256).to_u8())
+}
+
+/// A descriptor with vendor, model, firmware and serial strings after the fixed part.
+fn fixture_descriptor(bus: u32, serial: str) -> std.bytes.Bytes {
+    let b = zeros(160)
+    b.put_u32_le(0, 40)
+    b.put_u32_le(4, 160)
+    put_u8(mut b, 10, 1)
+    b.put_u32_le(12, 40)
+    b.put_u32_le(16, 50)
+    b.put_u32_le(20, 80)
+    b.put_u32_le(24, if serial.is_empty() { 0 } else { 100 })
+    b.put_u32_le(28, bus)
+    put_text(mut b, 40, "ACME    ")
+    put_text(mut b, 50, "Test Disk 1000  ")
+    put_text(mut b, 80, "FW01")
+    put_text(mut b, 100, serial)
+    b
+}
+
+fn fixture_health() -> std.bytes.Bytes {
+    let b = zeros(512)
+    b.put_u16_le(1, 313)
+    put_u8(mut b, 3, 100)
+    put_u8(mut b, 4, 10)
+    put_u8(mut b, 5, 7)
+    b.put_u64_le(32, 2000)
+    b.put_u64_le(48, 1000)
+    b.put_u64_le(112, 42)
+    b.put_u64_le(128, 1234)
+    b.put_u64_le(144, 5)
+    b.put_u64_le(160, 3)
+    b.put_u32_le(192, 17)
+    b.put_u32_le(196, 4)
+    b.put_u16_le(200, 314)
+    b
+}
+
+/// Wraps a payload the way Windows returns protocol data.
+fn fixture_envelope(payload: [u8]) -> std.bytes.Bytes {
+    let b = zeros(48)
+    b.put_u32_le(0, 48)
+    b.put_u32_le(4, 48)
+    b.put_u32_le(8, 3)
+    b.put_u32_le(24, 40)
+    b.put_u32_le(28, payload.len().to_u32())
+    b.push_bytes(payload)
+    b
+}
+
+fn put_attribute(mut b: std.bytes.Bytes, slot: u64, id: u8, flags: u16, current: u8, worst: u8, raw: u32) {
+    let at = 2 + slot * 12
+    put_u8(mut b, at, id)
+    b.put_u16_le(at + 1, flags)
+    put_u8(mut b, at + 3, current)
+    put_u8(mut b, at + 4, worst)
+    b.put_u32_le(at + 5, raw)
+}
+
+fn put_partition(mut b: std.bytes.Bytes, slot: u64, number: u32, offset: u64, length: u64) {
+    let at = 48 + slot * 144
+    b.put_u64_le(at + 8, offset)
+    b.put_u64_le(at + 16, length)
+    b.put_u32_le(at + 24, number)
+}
+
+fn fixture_usb_port(speed: u8, status: u32) -> std.bytes.Bytes {
+    let b = zeros(35)
+    b.put_u32_le(0, 4)
+    put_u8(mut b, 4, 18)
+    put_u8(mut b, 5, 1)
+    b.put_u16_le(6, 0x0320)
+    b.put_u16_le(12, 0x1234)
+    b.put_u16_le(14, 0xABCD)
+    put_u8(mut b, 23, speed)
+    b.put_u32_le(31, status)
+    b
+}

@@ -1,0 +1,90 @@
+namespace wilsoft_storage
+
+/// Why a device reply was refused. A refused reply yields no reading at all, never a partial one.
+@derive(Copy, Eq)
+pub enum ParseError {
+    Truncated { need: u64, have: u64 }
+    BadLength { at: u64 }
+    BadChecksum
+    BadSignature
+}
+
+pub fn parse_error_label(e: ParseError) -> str {
+    match e {
+        ParseError.Truncated { need, have } => "Reply too short: needed $need bytes, got $have"
+        ParseError.BadLength { at } => "Invalid length field at byte $at"
+        ParseError.BadChecksum => "Checksum mismatch"
+        ParseError.BadSignature => "Unexpected reply format"
+    }
+}
+
+/// Fails unless `len` bytes starting at `at` exist. Written so that no input can overflow.
+pub fn need_bytes(b: [u8], at: u64, len: u64) fails { ParseError } {
+    let have = b.len()
+    if len > have || at > have - len {
+        let need = if at > std.u64.MAX - len { std.u64.MAX } else { at + len }
+        fail .Truncated { need: need, have: have }
+    }
+}
+
+pub fn read_u8(b: [u8], at: u64) -> u8 fails { ParseError } {
+    need_bytes(b, at, 1)?
+    b[at]
+}
+
+pub fn read_u16(b: [u8], at: u64) -> u16 fails { ParseError } {
+    need_bytes(b, at, 2)?
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+pub fn read_u32(b: [u8], at: u64) -> u32 fails { ParseError } {
+    need_bytes(b, at, 4)?
+    read_u16(b, at)?.to_u32() | (read_u16(b, at + 2)?.to_u32() << 16)
+}
+
+pub fn read_u64(b: [u8], at: u64) -> u64 fails { ParseError } {
+    need_bytes(b, at, 8)?
+    read_u32(b, at)?.to_u64() | (read_u32(b, at + 4)?.to_u64() << 32)
+}
+
+/// A signed 64-bit Windows size or offset. Negative values are refused.
+pub fn read_size(b: [u8], at: u64) -> u64 fails { ParseError } {
+    let v = read_u64(b, at)?
+    if v >> 63 != 0 { fail .BadLength { at: at } }
+    v
+}
+
+/// Printable ASCII from a fixed field, trimmed. Anything else becomes `?` so that a hostile device
+/// string cannot carry control characters into a log, a report or the interface.
+pub fn read_ascii(b: [u8], at: u64, len: u64) -> str fails { ParseError } {
+    need_bytes(b, at, len)?
+    let out = ""
+    for i in at..at + len {
+        let c = b[i]
+        if c == 0 { break }
+        out.push_byte(if c >= 32 && c < 127 { c } else { 63 })
+    }
+    out.trim()
+}
+
+/// A 128-bit little-endian counter, as used by NVMe.
+@derive(Copy, Eq)
+pub struct Counter128 {
+    pub lo: u64
+    pub hi: u64
+}
+
+pub fn read_u128(b: [u8], at: u64) -> Counter128 fails { ParseError } {
+    need_bytes(b, at, 16)?
+    Counter128 { lo: read_u64(b, at)?, hi: read_u64(b, at + 8)? }
+}
+
+/// The exact value, or `.None` when it does not fit in 64 bits.
+pub fn Counter128.exact(c: Counter128) -> Option<u64> {
+    if c.hi == 0 { .Some(c.lo) } else { .None }
+}
+
+/// `a * b`, or `.None` on overflow.
+pub fn checked_mul(a: u64, b: u64) -> Option<u64> {
+    if b != 0 && a > std.u64.MAX / b { .None } else { .Some(a * b) }
+}

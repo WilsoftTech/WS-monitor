@@ -1,0 +1,90 @@
+namespace wilsoft_storage
+
+/// How a device is attached, from the Windows `STORAGE_BUS_TYPE` value.
+@derive(Copy, Eq)
+pub enum BusKind {
+    Scsi
+    Ata
+    Usb
+    Raid
+    Sas
+    Sata
+    Sd
+    Mmc
+    Virtual
+    Spaces
+    Nvme
+    Other { code: u32 }
+}
+
+pub fn bus_from_win32(code: u32) -> BusKind {
+    match code {
+        1 => .Scsi
+        2 | 3 => .Ata
+        7 => .Usb
+        8 => .Raid
+        10 => .Sas
+        11 => .Sata
+        12 => .Sd
+        13 => .Mmc
+        14 | 15 => .Virtual
+        16 => .Spaces
+        17 => .Nvme
+        _ => .Other { code: code }
+    }
+}
+
+pub fn bus_label(bus: BusKind) -> str {
+    match bus {
+        BusKind.Scsi => "SCSI"
+        BusKind.Ata => "ATA"
+        BusKind.Usb => "USB"
+        BusKind.Raid => "RAID"
+        BusKind.Sas => "SAS"
+        BusKind.Sata => "SATA"
+        BusKind.Sd => "SD"
+        BusKind.Mmc => "MMC"
+        BusKind.Virtual => "Virtual"
+        BusKind.Spaces => "Storage Spaces"
+        BusKind.Nvme => "NVMe"
+        BusKind.Other { code } => "Other (bus type $code)"
+    }
+}
+
+/// Whether one diagnostic works on one device. Nothing but `Supported` may be shown as a reading.
+@derive(Copy, Eq)
+pub enum Capability {
+    Supported
+    Unsupported
+    PermissionDenied
+    DriverRestricted
+    BridgeRestricted
+    NotTested
+    TemporarilyUnavailable
+}
+
+pub fn capability_label(c: Capability) -> str {
+    match c {
+        Capability.Supported => "Supported"
+        Capability.Unsupported => "Unsupported"
+        Capability.PermissionDenied => "Permission denied"
+        Capability.DriverRestricted => "Driver restricted"
+        Capability.BridgeRestricted => "Bridge restricted"
+        Capability.NotTested => "Not tested"
+        Capability.TemporarilyUnavailable => "Temporarily unavailable"
+    }
+}
+
+/// Classifies the Win32 error of a health query. On USB, a refusal means the enclosure or its driver
+/// does not pass the query on; it says nothing about the disk inside.
+pub fn capability_from_error(error: u32, bus: BusKind) -> Capability {
+    match error {
+        0 => .Supported
+        5 => .PermissionDenied
+        // Not ready, device gone, semaphore timeout, busy, no such device, not connected.
+        2 | 21 | 55 | 121 | 170 | 433 | 1167 => .TemporarilyUnavailable
+        // Invalid function, not supported, invalid parameter.
+        1 | 50 | 87 => if bus is .Usb { .BridgeRestricted } else { .Unsupported }
+        _ => if bus is .Usb { .BridgeRestricted } else { .DriverRestricted }
+    }
+}

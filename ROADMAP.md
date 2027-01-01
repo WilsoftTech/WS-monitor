@@ -27,6 +27,22 @@ The Phase 02 report recommends validating GPU counters and deciding on text rend
 - Configurable threshold alerts and local diagnostics export (JSON/CSV).
 - Custom Wilsoft Labs brand mark integration once official asset is supplied.
 
+## Storage Intelligence (S01 complete, awaiting approval for S02)
+
+A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md`.
+
+| Phase | Scope |
+|---|---|
+| S01 | Research, safety model, parsers, read-only probe |
+| S02 | Discovery, device events, storage overview |
+| S03 | Health diagnostics |
+| S04 | Read-only surface scan |
+| S05 | Capacity and integrity verification |
+| S06 | Performance benchmark |
+| S07 | Filesystem checks, history, alerts, reports |
+| S08 | Interface refinement |
+| S09 | Security, performance and release audit |
+
 ## Phase 04 — Packaging, Hardening & Distribution (Planned)
 
 - Automated CI matrix across Windows, Linux, and macOS.

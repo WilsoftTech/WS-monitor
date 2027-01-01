@@ -1,0 +1,140 @@
+namespace wilsoft_storage
+
+const PATH_UNITS: u64 = 512
+const REPLY_BYTES: u64 = 65536
+
+/// The C bridge. Thread-safe: it keeps no state between calls.
+pub shareable extern service StorageNative {
+    fn enumerate(kind: u32, @ptr mut paths: [u16], slots: u32, mut count: u32, mut total: u32, mut error: u32) -> i32 = "wst_enumerate"
+    fn open(path: [u16], mut error: u32) -> u64 = "wst_open"
+    fn close(handle: u64) = "wst_close"
+    fn query(handle: u64, op: u32, arg: u32, mut out: [u8], mut got: u32, mut error: u32) -> i32 = "wst_query"
+}
+
+@derive(Copy, Eq)
+pub enum DeviceClass {
+    Disk
+    Volume
+    UsbHub
+}
+
+/// Every question the program can ask a device. There is no way to send any other control code.
+@derive(Copy, Eq)
+pub enum DeviceQuery {
+    Identity
+    SeekPenalty
+    Alignment
+    Temperature
+    NvmeHealth
+    NvmeController
+    NvmeNamespace { id: u32 }
+    Number
+    Geometry
+    Layout
+    PredictFailure
+    VolumeExtents
+    UsbHubInfo
+    UsbPortInfo { port: u32 }
+    UsbPortLink { port: u32 }
+}
+
+/// Keep in step with the operation list in storage_native.c.
+pub fn DeviceQuery.code(q: DeviceQuery) -> (u32, u32) {
+    match q {
+        DeviceQuery.Identity => (1, 0)
+        DeviceQuery.SeekPenalty => (2, 0)
+        DeviceQuery.Alignment => (3, 0)
+        DeviceQuery.Temperature => (4, 0)
+        DeviceQuery.NvmeHealth => (5, 0)
+        DeviceQuery.NvmeController => (6, 0)
+        DeviceQuery.NvmeNamespace { id } => (7, id)
+        DeviceQuery.Number => (8, 0)
+        DeviceQuery.Geometry => (9, 0)
+        DeviceQuery.Layout => (10, 0)
+        DeviceQuery.PredictFailure => (11, 0)
+        DeviceQuery.VolumeExtents => (12, 0)
+        DeviceQuery.UsbHubInfo => (13, 0)
+        DeviceQuery.UsbPortInfo { port } => (14, port)
+        DeviceQuery.UsbPortLink { port } => (15, port)
+    }
+}
+
+/// A Windows error code from a device call.
+@derive(Copy, Eq)
+pub struct DeviceError {
+    pub win32: u32
+}
+
+/// `total` can exceed `paths.len()` when a device path could not be read or did not fit.
+pub struct DeviceList {
+    pub paths: Vec<Vec<u16>>
+    pub total: u32
+}
+
+/// An open device. It is linear: the compiler refuses code that forgets to close it.
+pub linear struct DeviceHandle {
+    priv raw: u64
+}
+
+/// Read-only access to storage devices. Tests replace it with a layer that returns fixed replies.
+pub shareable service StorageDevice {
+    fn list(class: DeviceClass) -> DeviceList fails { DeviceError }
+    fn open(path: [u16]) -> u64 fails { DeviceError }
+    fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError }
+    fn close(raw: u64)
+}
+
+pub fn open_device(path: [u16]) -> DeviceHandle needs { StorageDevice } fails { DeviceError } {
+    DeviceHandle { raw: StorageDevice.open(path)? }
+}
+
+pub fn DeviceHandle.ask(h: DeviceHandle, q: DeviceQuery) -> Vec<u8> needs { StorageDevice } fails { DeviceError } {
+    StorageDevice.query(h.raw, q)?
+}
+
+pub fn close_device(move h: DeviceHandle) needs { StorageDevice } {
+    let DeviceHandle { raw } = h
+    StorageDevice.close(raw)
+}
+
+pub layer WindowsStorage: StorageDevice needs { StorageNative } {
+    fn list(class: DeviceClass) -> DeviceList fails { DeviceError } {
+        let slots: u64 = 128
+        let kind: u32 = match class { DeviceClass.Disk => 1, DeviceClass.Volume => 2, DeviceClass.UsbHub => 3 }
+        let units: Vec<u16> = Vec.filled(slots * PATH_UNITS, 0)
+        let count: u32 = 0
+        let total: u32 = 0
+        let error: u32 = 0
+        if StorageNative.enumerate(kind, mut units.items.slice_mut(0, slots * PATH_UNITS), slots.to_u32(), mut count, mut total, mut error) == 0 {
+            fail DeviceError { win32: error }
+        }
+        let paths: Vec<Vec<u16>> = []
+        for i in 0..std.num.min(count.to_u64(), slots) {
+            let path: Vec<u16> = []
+            for j in 0..PATH_UNITS {
+                let c = units[i * PATH_UNITS + j]
+                path.push(c)
+                if c == 0 { break }
+            }
+            paths.push(path)
+        }
+        DeviceList { paths: paths, total: total }
+    }
+    fn open(path: [u16]) -> u64 fails { DeviceError } {
+        let error: u32 = 0
+        let raw = StorageNative.open(path, mut error)
+        if raw == 0 { fail DeviceError { win32: error } }
+        raw
+    }
+    fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError } {
+        let (op, arg) = q.code()
+        let out: Vec<u8> = Vec.filled(REPLY_BYTES, 0)
+        let got: u32 = 0
+        let error: u32 = 0
+        if StorageNative.query(raw, op, arg, mut out.items.slice_mut(0, REPLY_BYTES), mut got, mut error) == 0 {
+            fail DeviceError { win32: error }
+        }
+        out.slice(0, std.num.min(got.to_u64(), REPLY_BYTES))
+    }
+    fn close(raw: u64) { StorageNative.close(raw) }
+}
