@@ -1,0 +1,226 @@
+namespace wilsoft_storage
+
+// Joins disks, partitions, volumes and USB ports into one picture. Every link is made by disk
+// number and position on the disk. Drive letters are only labels here.
+
+/// Where a USB disk is plugged in, and how fast the link runs.
+@derive(Copy, Eq)
+pub struct UsbConnection {
+    pub port: u32
+    pub device: UsbDeviceInfo
+    pub speed: UsbSpeed
+    /// The device can run faster than this link does.
+    pub reduced: bool
+}
+
+pub struct PhysicalDisk {
+    pub id: DiskIdentity
+    /// The Windows disk number. It can change after a restart or reconnection.
+    pub number: Option<u32>
+    pub identity: Reply<DeviceIdentity>
+    pub geometry: Reply<DiskGeometry>
+    pub sectors: Reply<SectorSizes>
+    pub rotating: Reply<bool>
+    pub layout: Reply<DriveLayout>
+    /// `.None` when the disk is not on USB or its port could not be found.
+    pub usb: Option<UsbConnection>
+}
+
+pub struct StorageVolume {
+    pub path: str
+    pub extents: Reply<Vec<VolumeExtent>>
+    pub names: Reply<VolumeNames>
+}
+
+pub struct StorageInventory {
+    pub disks: Vec<PhysicalDisk>
+    pub volumes: Vec<StorageVolume>
+    /// Devices Windows counted but whose path could not be read.
+    pub missing: u64
+    /// False when devices were still changing after the last attempt.
+    pub settled: bool
+    pub timestamp_ns: u64
+    pub latency_ns: u64
+}
+
+pub fn disk_bus(d: PhysicalDisk) -> BusKind {
+    if d.identity is .Value { value } { value.bus } else { .Other { code: 0 } }
+}
+
+pub fn disk_name(d: PhysicalDisk) -> str {
+    if d.identity is .Value { value } {
+        let name = "${value.vendor} ${value.model}".trim()
+        if !name.is_empty() { return name }
+    }
+    "Unnamed disk"
+}
+
+pub fn disk_title(d: PhysicalDisk) -> str {
+    if d.number is .Some(n) { "Disk $n  ${disk_name(d)}" } else { disk_name(d) }
+}
+
+/// The volume's name for people: its mount paths, otherwise its label.
+pub fn volume_title(v: StorageVolume) -> str {
+    if v.names is .Value { value } {
+        if value.mounts.len() > 0 { return std.text.join(value.mounts, ", ") }
+        if !value.label.is_empty() { return "${value.label} (no drive letter)" }
+    }
+    "No drive letter"
+}
+
+pub fn volume_on_disk(v: StorageVolume, number: u32) -> bool {
+    if v.extents is .Value { value } { for e in value { if e.disk == number { return true } } }
+    false
+}
+
+/// How many different disks hold a volume. More than one means it is spanned, striped or mirrored.
+pub fn volume_disk_count(v: StorageVolume) -> u64 {
+    let seen: Set<u32> = Set.new()
+    if v.extents is .Value { value } { for e in value { let _ = seen.insert(e.disk) } }
+    seen.len()
+}
+
+/// The volumes that occupy one partition, as indices into `inv.volumes`.
+pub fn volumes_in_partition(inv: StorageInventory, d: PhysicalDisk, partition: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(number) = d.number else { return out }
+    if d.layout is .Value { value: layout } {
+        for i in 0..inv.volumes.len() {
+            if inv.volumes[i].extents is .Value { value: extents } {
+                for e in extents {
+                    if e.disk == number && partition_for_extent(layout, e) == .Some(partition) {
+                        out.push(i)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn disk_mounts(inv: StorageInventory, d: PhysicalDisk) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(number) = d.number else { return out }
+    for v in inv.volumes {
+        if volume_on_disk(v, number) && v.names is .Value { value } { for m in value.mounts { out.push(m.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+/// Common partition types in words, otherwise the raw type.
+pub fn partition_type_label(type_id: str) -> str {
+    match type_id {
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => "EFI system"
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae" => "Microsoft reserved"
+        "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => "Basic data"
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => "Windows recovery"
+        "0fc63daf-8483-4772-8e79-3d69d8477de4" => "Linux data"
+        "0x07" => "NTFS or exFAT"
+        "0x0b" | "0x0c" => "FAT32"
+        "0xee" => "GPT protective"
+        _ => "Type $type_id"
+    }
+}
+
+priv fn read_usb(path: [u16]) -> Option<UsbConnection> needs { StorageDevice } {
+    let at = StorageDevice.usb_location(path) catch { DeviceError { .. } => return .None }
+    if at.port == 0 { return .None }
+    let hub = open_device(at.hub.view_of()) catch { DeviceError { .. } => return .None }
+    defer close_device(move hub)
+    let port = ask_device(hub, .UsbPortInfo { port: at.port }, { b => try parse_usb_port(b) })
+    let link = ask_device(hub, .UsbPortLink { port: at.port }, { b => try parse_usb_link(b) })
+    if port is .Value { value: found } && found is .Some(p) {
+        if link is .Value { value: l } {
+            return .Some(UsbConnection { port: at.port, device: p.device, speed: negotiated_speed(p, l), reduced: link_is_reduced(l) })
+        }
+        return .Some(UsbConnection { port: at.port, device: p.device, speed: p.speed, reduced: false })
+    }
+    .None
+}
+
+/// A disk that cannot be opened is still listed, with every reading refused for the same reason.
+priv fn read_disk(path: [u16]) -> PhysicalDisk needs { StorageDevice } {
+    let text = std.utf16.utf16_to_utf8_lossy(path)
+    let h = open_device(path) catch { DeviceError { win32 } => return PhysicalDisk {
+        id: unknown_identity(text)
+        number: .None
+        identity: .Refused { win32: win32 }
+        geometry: .Refused { win32: win32 }
+        sectors: .Refused { win32: win32 }
+        rotating: .Refused { win32: win32 }
+        layout: .Refused { win32: win32 }
+        usb: .None
+    } }
+    defer close_device(move h)
+    // One handle answers everything, so the readings cannot come from two different devices.
+    let identity = ask_device(h, .Identity, { b => try parse_device_descriptor(b) })
+    let geometry = ask_device(h, .Geometry, { b => try parse_geometry(b) })
+    let number = ask_device(h, .Number, { b => try parse_device_number(b) })
+    let id = unknown_identity(text)
+    let on_usb = false
+    if identity is .Value { value: d } {
+        on_usb = d.bus is .Usb
+        if geometry is .Value { value: g } { id = disk_identity(text, d, g.capacity_bytes) }
+    }
+    PhysicalDisk {
+        id: id
+        number: if number is .Value { value: n } { .Some(n.disk) } else { .None }
+        identity: identity
+        geometry: geometry
+        sectors: ask_device(h, .Alignment, { b => try parse_alignment(b) })
+        rotating: ask_device(h, .SeekPenalty, { b => try parse_seek_penalty(b) })
+        layout: ask_device(h, .Layout, { b => try parse_layout(b) })
+        usb: if on_usb { read_usb(path) } else { .None }
+    }
+}
+
+priv fn read_extents(path: [u16]) -> Reply<Vec<VolumeExtent>> needs { StorageDevice } {
+    let h = open_device(path) catch { DeviceError { win32 } => return .Refused { win32: win32 } }
+    defer close_device(move h)
+    ask_device(h, .VolumeExtents, { b => try parse_extents(b) })
+}
+
+priv fn read_names(path: [u16]) -> Reply<VolumeNames> needs { StorageDevice } {
+    let names = StorageDevice.volume_names(path) catch { DeviceError { win32 } => return .Refused { win32: win32 } }
+    .Value { value: names }
+}
+
+/// One pass over every device. Can block for many seconds on a failing disk: never call it from the UI thread.
+pub fn discover_once() -> StorageInventory needs { StorageDevice } fails { DeviceError } {
+    let start = std.perf.now_ns()
+    let found = StorageDevice.list(.Disk)?
+    let vols = StorageDevice.list(.Volume)?
+    let disks: Vec<PhysicalDisk> = []
+    for path in found.paths { disks.push(read_disk(path.view_of())) }
+    let ids: Vec<DiskIdentity> = []
+    for d in disks { ids.push(d.id.clone()) }
+    demote_duplicates(mut ids)
+    for i in 0..disks.len() { disks[i].id.basis = ids[i].basis }
+    disks.sort_by({ a, b => (a.number ?? std.u32.MAX).cmp(b.number ?? std.u32.MAX) })
+    let volumes: Vec<StorageVolume> = []
+    for path in vols.paths {
+        volumes.push(StorageVolume { path: std.utf16.utf16_to_utf8_lossy(path.view_of()), extents: read_extents(path.view_of()), names: read_names(path.view_of()) })
+    }
+    let listed = found.paths.len() + vols.paths.len()
+    let counted = found.total.to_u64() + vols.total.to_u64()
+    let now = std.perf.now_ns()
+    StorageInventory { disks: disks, volumes: volumes, missing: if counted > listed { counted - listed } else { 0 }, settled: true, timestamp_ns: now, latency_ns: now - start }
+}
+
+pub const DISCOVERY_ATTEMPTS: u64 = 3
+
+/// Repeats the pass if a device came or went meanwhile, because disk numbers can then be reused
+/// and a volume could be attributed to the wrong disk.
+pub fn discover() -> StorageInventory needs { StorageDevice, DeviceWatch } fails { DeviceError } {
+    for _i in 1..DISCOVERY_ATTEMPTS {
+        let before = DeviceWatch.count()
+        let inv = discover_once()?
+        if DeviceWatch.count() == before { return inv }
+    }
+    let before = DeviceWatch.count()
+    let inv = discover_once()?
+    inv.settled = DeviceWatch.count() == before
+    inv
+}

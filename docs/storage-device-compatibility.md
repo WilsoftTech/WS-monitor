@@ -18,13 +18,23 @@ Model, size, sector sizes, media type, bus and all four partitions matched the W
 
 Health values were not compared with another tool. CrystalDiskInfo and smartctl are not installed, and Windows returned no reliability counters to a standard user.
 
+| | USB flash drive |
+|---|---|
+| Model, firmware | SanDisk Cruzer Blade, 1.00 |
+| Connection | USB 2.0, port 5 of the internal hub, 480 Mbit/s |
+| Identity, capacity, sectors, partitions | Supported |
+| Media type, failure prediction | Bridge restricted (error 1) |
+| Temperature, NVMe health | Bridge restricted (error 87) |
+
+A flash drive has no separate bridge. Here the status only means that the device does not answer the query.
+
 ## Not tested
 
 | Device | Expected difficulty |
 |---|---|
 | SATA SSD, mechanical disk | S.M.A.R.T. needs elevation. Sleeping disks must not be woken |
 | USB hard disk, USB SSD, NVMe enclosure | Depends on the bridge |
-| USB flash drive, SD card | Usually no health data |
+| Other USB flash drives, SD card | Usually no health data |
 | SAS, RAID, Storage Spaces | Controller may hide the disks |
 | Virtual and network storage | Limited diagnostics |
 
@@ -40,4 +50,4 @@ Health values were not compared with another tool. CrystalDiskInfo and smartctl 
 | Not tested | No attempt was made |
 | Temporarily unavailable | Not ready, busy or disconnected |
 
-The mapping from Windows errors to these values is in `storage/capability.blood`. It is provisional until USB hardware has been tested.
+The mapping from Windows errors to these values is in `storage/capability.blood`. It fits the one USB device tested so far.

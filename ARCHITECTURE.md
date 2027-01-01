@@ -24,12 +24,13 @@
 | `collectors/win32.blood` | Phase 01 collector (direct Blood FFI) |
 | `collectors/native.blood`, `collectors/win32_native.c` | Phase 02 collectors and the C bridge |
 | `sampler.blood` | Background sampling task |
+| `storage_worker.blood` | Background device discovery and storage page state |
 | `app.blood` | Application state, messages and window loop |
 | `navigation.blood` | Page list |
 | `ui/theme.blood`, `ui/components.blood`, `ui/charts.blood` | Palettes, reusable components, charts |
-| `ui/view.blood`, `ui/pages.blood` | Window shell and one function per page |
+| `ui/view.blood`, `ui/pages.blood`, `ui/storage_pages.blood` | Window shell and one function per page |
 | `report.blood`, `live_check.blood`, `bench/` | Diagnostics and benchmarks |
-| `storage/`, `storage/probe/` | Storage diagnostics library and probe; see `docs/storage-architecture.md`. Not used by the programs yet |
+| `storage/`, `storage/probe/` | Storage diagnostics library and probe; see `docs/storage-architecture.md`. Used by the desktop program |
 
 ## Data Flow
 
@@ -52,6 +53,7 @@ ui/                    reads state only
 | CPU, memory, disk, network | 1 s (0.5 to 5 s in Settings) |
 | Processes | 2 s (2 to 10 s in Settings) |
 | Drives | 10 s |
+| Physical disks, partitions and USB ports | At startup, when devices change, and on Refresh |
 | Host, processor and GPU details | At startup, once more after about 10 s, and on Refresh |
 
 Memory is bounded: history has a fixed capacity, the queue holds 16 batches, and a batch that does not fit is dropped and counted.

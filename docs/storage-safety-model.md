@@ -12,8 +12,9 @@
 
 1. **Windows enforces it.** Every handle is opened with access 0. A stress test confirmed that reading data through such a handle is denied on every disk, volume and hub here.
 2. **Fixed query list.** Blood sends a `DeviceQuery` value, and the bridge maps it to one of 15 built-in requests. No control code crosses the boundary, and unknown numbers are refused.
+   Phase S02 added fixed operations outside that list: reading a volume's names, finding a disk's USB port, and counting device events. None takes a control code or changes a device. Reading names opens the volume's root through Windows, as Explorer does.
 3. **No host capabilities.** The storage package declares none: no files, network, processes or environment.
-4. **Replies are untrusted.** Every offset, length and count from a device is checked. Device text is reduced to printable ASCII.
+4. **Replies are untrusted.** Every offset, length and count from a device is checked. Device text is reduced to printable ASCII. Volume labels may use any language, but control and direction-changing characters are replaced.
 5. **Handles cannot leak by omission.** The compiler rejects code that does not close a device.
 
 ## Rules for later phases
@@ -43,4 +44,4 @@
 
 ## Privacy
 
-Serial numbers stay on the computer. The probe hides them unless asked, and no report, test or document here contains one.
+Serial numbers stay on the computer. The probe and the details page hide them unless asked. Device paths can contain them and are never shown. No report, test or document here contains one.

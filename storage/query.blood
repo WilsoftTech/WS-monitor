@@ -1,0 +1,23 @@
+namespace wilsoft_storage
+
+/// The outcome of one question, kept as three separate cases: a reading, a refusal, a bad reply.
+@derive(Copy)
+pub enum Reply<T> {
+    Value { value: T }
+    Refused { win32: u32 }
+    Malformed { error: ParseError }
+}
+
+pub fn ask_device<T>(h: DeviceHandle, q: DeviceQuery, parse: ([u8]) -> Result<T, ParseError>) -> Reply<T> needs { StorageDevice } {
+    let raw = h.ask(q) catch { DeviceError { win32 } => return .Refused { win32: win32 } }
+    match move parse(raw.view_of()) { .Ok(v) => .Value { value: v }, .Err(e) => .Malformed { error: e } }
+}
+
+/// Words for a missing reading, or "Supported" for a present one.
+pub fn reply_status<T>(r: Reply<T>, bus: BusKind) -> str {
+    match r {
+        Reply.Value { .. } => capability_label(.Supported)
+        Reply.Refused { win32 } => "${capability_label(capability_from_error(win32, bus))} (Windows error $win32)"
+        Reply.Malformed { error } => "Reply refused: ${parse_error_label(error)}"
+    }
+}

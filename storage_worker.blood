@@ -1,0 +1,114 @@
+namespace wilsoft_monitor
+
+// Storage discovery runs on its own task. A failing disk can hold a query for many seconds, and that
+// must delay neither the window nor the CPU, memory and network readings.
+
+pub const STORAGE_QUEUE: u64 = 4
+priv const STORAGE_POLL_MS: i64 = 200
+
+/// `watching` is false when Windows refused notifications. Only Refresh then finds new devices.
+pub struct StorageUpdate {
+    pub watching: bool
+    pub timestamp_ns: u64
+    pub latency_ns: u64
+    pub result: Result<wilsoft_storage.StorageInventory, wilsoft_storage.DeviceError>
+}
+
+pub struct StorageControl {
+    priv stop: std.sync.Atomic<u32>
+    priv refresh: std.sync.Atomic<u32>
+}
+
+pub fn StorageControl.new() -> StorageControl {
+    StorageControl { stop: std.sync.Atomic.new(0u32), refresh: std.sync.Atomic.new(0u32) }
+}
+
+pub fn StorageControl.request_stop(c: StorageControl) { c.stop.store(1, std.sync.Ordering.Release) }
+
+pub fn StorageControl.request_refresh(c: StorageControl) { c.refresh.store(1, std.sync.Ordering.Release) }
+
+priv fn storage_pass(watching: bool) -> StorageUpdate needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch } {
+    let start = std.perf.now_ns()
+    let result = try wilsoft_storage.discover()
+    let now = std.perf.now_ns()
+    StorageUpdate { watching: watching, timestamp_ns: now, latency_ns: now - start, result: result }
+}
+
+/// Looks once at startup, then only when devices change or someone asks. It never polls the disks
+/// themselves, so it does not wake a sleeping one.
+pub fn run_storage_worker(ch: std.sync.Channel<StorageUpdate>, ctl: StorageControl) needs { wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, std.tasks.Tasks } {
+    let watching = (try wilsoft_storage.DeviceWatch.start()).is_ok()
+    let bounce = wilsoft_storage.ChangeDebounce.new(wilsoft_storage.DeviceWatch.count())
+    let wanted = true
+    while ctl.stop.load(std.sync.Ordering.Acquire) == 0 {
+        if ctl.refresh.load(std.sync.Ordering.Acquire) != 0 {
+            ctl.refresh.store(0, std.sync.Ordering.Release)
+            wanted = true
+        }
+        if bounce.poll(wilsoft_storage.DeviceWatch.count(), std.perf.now_ns()) { wanted = true }
+        // A picture that does not fit in the queue is taken again later: unlike a lost sample, a lost
+        // device change would never correct itself.
+        if wanted { wanted = ch.try_send(storage_pass(watching)).is_err() }
+        std.tasks.sleep(std.time.millis(STORAGE_POLL_MS)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    wilsoft_storage.DeviceWatch.stop()
+}
+
+/// Everything the storage page shows about devices.
+pub struct StorageState {
+    pub inventory: Option<wilsoft_storage.StorageInventory>
+    pub history: wilsoft_storage.DeviceHistory
+    pub health: CollectorHealth
+    pub watching: bool
+    /// The Windows error of the last failed pass, or 0.
+    pub last_error: u32
+    /// Device path of the disk whose details are open.
+    pub selected: Option<str>
+    pub show_serials: bool
+    priv drives: str
+}
+
+pub fn StorageState.new() -> StorageState {
+    StorageState { inventory: .None, history: wilsoft_storage.DeviceHistory.new(), health: CollectorHealth.new(), watching: true, last_error: 0, selected: .None, show_serials: false, drives: "" }
+}
+
+/// A failed pass keeps the previous picture, so a passing error does not look like every disk being removed.
+pub fn StorageState.ingest(mut s: StorageState, move u: StorageUpdate) {
+    let StorageUpdate { watching, timestamp_ns, latency_ns, result } = move u
+    s.watching = watching
+    s.health.record(result.is_ok(), timestamp_ns, latency_ns)
+    match move result {
+        .Ok(next) => {
+            s.last_error = 0
+            if s.inventory is .Some(prev) { s.history.observe(prev, next) } else { s.history.baseline(next) }
+            if s.selected is .Some(path) && find_disk(next, path) is .None { s.selected = .None }
+            s.inventory = .Some(next)
+        }
+        .Err(e) => s.last_error = e.win32
+    }
+}
+
+pub fn find_disk(inv: wilsoft_storage.StorageInventory, path: str) -> Option<u64> {
+    for i in 0..inv.disks.len() { if inv.disks[i].id.path == path { return .Some(i) } }
+    .None
+}
+
+/// Windows announces devices, but not a new drive letter, a formatted volume or a card put into a
+/// reader. The regular drive list shows those, so a difference there asks for a new pass.
+pub fn StorageState.drives_changed(mut s: StorageState, volumes: Vec<VolumeRaw>) -> bool {
+    let now = ""
+    for v in volumes { now.push("${v.root}${if v.state is .Ready { "+" } else { "-" }}${v.total_bytes};") }
+    if now == s.drives { return false }
+    let first = s.drives.is_empty()
+    s.drives = now
+    !first
+}
+
+/// The disk number at the start of a Windows performance counter name such as "0 C: D:".
+pub fn counter_disk_number(name: str) -> Option<u32> {
+    let end: u64 = 0
+    while end < name.len() && name.byte(end) >= 48 && name.byte(end) <= 57 { end += 1 }
+    if end == 0 || end > 9 { return .None }
+    let n = std.num.parse_u64(name[0..end]) ?? return .None
+    .Some(n.to_u32())
+}

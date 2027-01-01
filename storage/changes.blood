@@ -1,0 +1,108 @@
+namespace wilsoft_storage
+
+@derive(Copy, Eq)
+pub enum ChangeKind {
+    Connected
+    /// Seen earlier in this session, recognised by its serial number.
+    Reconnected
+    Removed
+    /// The same disk in a different port or slot.
+    Moved
+    MountsChanged
+}
+
+pub fn change_label(k: ChangeKind) -> str {
+    match k {
+        ChangeKind.Connected => "Connected"
+        ChangeKind.Reconnected => "Reconnected"
+        ChangeKind.Removed => "Removed"
+        ChangeKind.Moved => "Moved to another port"
+        ChangeKind.MountsChanged => "Drive letters changed"
+    }
+}
+
+pub struct DeviceChange {
+    pub kind: ChangeKind
+    pub disk: str
+    pub mounts: str
+    pub at_ns: u64
+}
+
+pub const CHANGE_LOG_MAX: u64 = 20
+priv const SEEN_MAX: u64 = 256
+
+/// Session memory for device changes. Nothing is saved to disk.
+pub struct DeviceHistory {
+    /// Newest last.
+    pub log: Vec<DeviceChange>
+    priv seen: Set<str>
+}
+
+pub fn DeviceHistory.new() -> DeviceHistory { DeviceHistory { log: [], seen: Set.new() } }
+
+priv fn find_same(disks: Vec<PhysicalDisk>, d: PhysicalDisk) -> Option<u64> {
+    for i in 0..disks.len() { if same_disk(disks[i].id, d.id) { return .Some(i) } }
+    .None
+}
+
+priv fn DeviceHistory.add(mut h: DeviceHistory, kind: ChangeKind, inv: StorageInventory, d: PhysicalDisk, at_ns: u64) {
+    if h.log.len() >= CHANGE_LOG_MAX { h.log = h.log.slice(1, h.log.len()) }
+    h.log.push(DeviceChange { kind: kind, disk: disk_name(d), mounts: std.text.join(disk_mounts(inv, d), ", "), at_ns: at_ns })
+}
+
+priv fn DeviceHistory.remember(mut h: DeviceHistory, d: PhysicalDisk) {
+    if d.id.basis == IdentityBasis.Serial && h.seen.len() < SEEN_MAX { let _ = h.seen.insert(d.id.fingerprint.clone()) }
+}
+
+/// Takes the first picture. What is already connected is not news.
+pub fn DeviceHistory.baseline(mut h: DeviceHistory, inv: StorageInventory) {
+    for d in inv.disks { h.remember(d) }
+}
+
+/// Records what differs between two pictures.
+pub fn DeviceHistory.observe(mut h: DeviceHistory, prev: StorageInventory, new: StorageInventory) {
+    // An incomplete list proves nothing about a disk that is not in it.
+    if new.missing == 0 && new.settled {
+        for d in prev.disks { if find_same(new.disks, d) is .None { h.add(.Removed, prev, d, new.timestamp_ns) } }
+    }
+    for d in new.disks {
+        if find_same(prev.disks, d) is .Some(i) {
+            if prev.disks[i].id.path != d.id.path {
+                h.add(.Moved, new, d, new.timestamp_ns)
+            } else if disk_mounts(prev, prev.disks[i]) != disk_mounts(new, d) {
+                h.add(.MountsChanged, new, d, new.timestamp_ns)
+            }
+        } else {
+            let back = d.id.basis == IdentityBasis.Serial && h.seen.contains(d.id.fingerprint)
+            h.add(if back { .Reconnected } else { .Connected }, new, d, new.timestamp_ns)
+        }
+    }
+    h.baseline(new)
+}
+
+pub const SETTLE_NS: u64 = 700_000_000
+pub const SETTLE_MAX_NS: u64 = 3_000_000_000
+
+/// One plug-in causes several events. This waits for a quiet moment, but never longer than `SETTLE_MAX_NS`.
+@derive(Copy)
+pub struct ChangeDebounce {
+    priv count: u64
+    priv first_ns: u64
+    priv last_ns: u64
+    priv pending: bool
+}
+
+pub fn ChangeDebounce.new(count: u64) -> ChangeDebounce { ChangeDebounce { count: count, first_ns: 0, last_ns: 0, pending: false } }
+
+/// Returns true once when it is time to look again.
+pub fn ChangeDebounce.poll(mut d: ChangeDebounce, count: u64, now_ns: u64) -> bool {
+    if count != d.count {
+        d.count = count
+        d.last_ns = now_ns
+        if !d.pending { d.first_ns = now_ns }
+        d.pending = true
+    }
+    if !d.pending || (now_ns - d.last_ns < SETTLE_NS && now_ns - d.first_ns < SETTLE_MAX_NS) { return false }
+    d.pending = false
+    true
+}

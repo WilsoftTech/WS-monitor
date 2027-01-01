@@ -1,0 +1,240 @@
+namespace wilsoft_storage
+
+// Invented devices only. No path, serial number or label here was read from hardware.
+
+fn sample_disk(serial: str, path: str, number: u32) -> PhysicalDisk {
+    let d = DeviceIdentity { vendor: "ACME", model: "Stick", firmware: "1", serial: serial.clone(), bus: .Usb, removable: true }
+    let parts: Vec<Partition> = [
+        Partition { number: 1, offset_bytes: 1000, length_bytes: 5000, type_id: "0x0c" }
+        Partition { number: 2, offset_bytes: 6000, length_bytes: 4000, type_id: "0x07" }
+    ]
+    PhysicalDisk {
+        id: disk_identity(path, d, 10000)
+        number: .Some(number)
+        identity: .Value { value: d }
+        geometry: .Value { value: DiskGeometry { sector_bytes: 512, capacity_bytes: 10000 } }
+        sectors: .Refused { win32: 1 }
+        rotating: .Refused { win32: 1 }
+        layout: .Value { value: DriveLayout { style: .Mbr, partitions: parts } }
+        usb: .None
+    }
+}
+
+fn sample_volume(move mounts: Vec<str>, move extents: Vec<VolumeExtent>) -> StorageVolume {
+    StorageVolume {
+        path: "v"
+        extents: .Value { value: extents }
+        names: .Value { value: VolumeNames { label: "DATA", filesystem: "FAT32", mounts: mounts, read_only: false, fs_error: 0 } }
+    }
+}
+
+fn picture(move disks: Vec<PhysicalDisk>, move volumes: Vec<StorageVolume>) -> StorageInventory {
+    StorageInventory { disks: disks, volumes: volumes, missing: 0, settled: true, timestamp_ns: 5, latency_ns: 1 }
+}
+
+fn kinds(h: DeviceHistory) -> Vec<ChangeKind> {
+    let out: Vec<ChangeKind> = []
+    for c in h.log { out.push(c.kind) }
+    out
+}
+
+test "filler serial numbers are not trusted" {
+    for s in ["", "   ".trim(), "0", "00000000", "FFFFFFFF", "AB?DEF"] { assert !serial_is_usable(s) }
+    assert serial_is_usable("4C530001")
+}
+
+test "a trusted serial follows the disk to another port and a weak one does not" {
+    assert same_disk(sample_disk("SN-12", "p1", 1).id, sample_disk("SN-12", "p2", 2).id)
+    assert !same_disk(sample_disk("0000", "p1", 1).id, sample_disk("0000", "p2", 1).id)
+    assert same_disk(sample_disk("0000", "p1", 1).id, sample_disk("0000", "p1", 1).id)
+}
+
+test "a different disk in the same port is a replacement" {
+    assert !same_disk(sample_disk("SN-12", "p1", 1).id, sample_disk("SN-99", "p1", 1).id)
+    assert same_disk(sample_disk("SN-12", "p1", 1).id, unknown_identity("p1"))
+    assert !same_disk(sample_disk("SN-12", "p1", 1).id, unknown_identity("p2"))
+    assert !same_disk(unknown_identity("p1"), unknown_identity("p2"))
+}
+
+test "two connected disks with one serial are both demoted to their paths" {
+    let ids: Vec<DiskIdentity> = [sample_disk("SN-12", "p1", 1).id, sample_disk("SN-12", "p2", 2).id, sample_disk("SN-77", "p3", 3).id, unknown_identity("p4"), unknown_identity("p5")]
+    demote_duplicates(mut ids)
+    assert ids[0].basis == IdentityBasis.Path
+    assert ids[1].basis == IdentityBasis.Path
+    assert ids[2].basis == IdentityBasis.Serial
+    assert !same_disk(ids[0], ids[1])
+}
+
+test "volumes join partitions by position and spanned volumes reach both disks" {
+    let a = VolumeExtent { disk: 1, offset_bytes: 6000, length_bytes: 4000 }
+    let b = VolumeExtent { disk: 2, offset_bytes: 1000, length_bytes: 5000 }
+    let inv = picture(move [sample_disk("SN-1", "p1", 1), sample_disk("SN-2", "p2", 2)], move [sample_volume(move ["E:\\"], move [a, b]), sample_volume(move [], move [VolumeExtent { disk: 9, offset_bytes: 1000, length_bytes: 5000 }])])
+    assert volumes_in_partition(inv, inv.disks[0], 2) == [0u64]
+    assert volumes_in_partition(inv, inv.disks[0], 1).len() == 0
+    assert volumes_in_partition(inv, inv.disks[1], 1) == [0u64]
+    assert volume_disk_count(inv.volumes[0]) == 2
+    assert disk_mounts(inv, inv.disks[1]) == ["E:\\"]
+    assert volume_title(inv.volumes[1]) == "DATA (no drive letter)"
+}
+
+test "history reports removal and reconnection and starts silent" {
+    let h = DeviceHistory.new()
+    let with = picture(move [sample_disk("SN-1", "p1", 1)], move [])
+    let without = picture(move [], move [])
+    h.baseline(with)
+    assert h.log.len() == 0
+    h.observe(with, without)
+    h.observe(without, with)
+    h.observe(with, with)
+    assert kinds(h) == [ChangeKind.Removed, ChangeKind.Reconnected]
+}
+
+test "a disk without a usable serial returns as a new connection" {
+    let h = DeviceHistory.new()
+    let with = picture(move [sample_disk("", "p1", 1)], move [])
+    let without = picture(move [], move [])
+    h.baseline(with)
+    h.observe(without, with)
+    assert kinds(h) == [ChangeKind.Connected]
+}
+
+test "a replaced disk gives a removal and a connection" {
+    let h = DeviceHistory.new()
+    h.observe(picture(move [sample_disk("SN-1", "p1", 1)], move []), picture(move [sample_disk("SN-2", "p1", 1)], move []))
+    assert kinds(h) == [ChangeKind.Removed, ChangeKind.Connected]
+}
+
+test "moving port and changing letters are not reconnections" {
+    let h = DeviceHistory.new()
+    h.observe(picture(move [sample_disk("SN-1", "p1", 1)], move []), picture(move [sample_disk("SN-1", "p2", 4)], move []))
+    let at = VolumeExtent { disk: 1, offset_bytes: 1000, length_bytes: 5000 }
+    let old = picture(move [sample_disk("SN-1", "p1", 1)], move [sample_volume(move ["E:\\"], move [at])])
+    let new = picture(move [sample_disk("SN-1", "p1", 1)], move [sample_volume(move ["F:\\"], move [at])])
+    h.observe(old, new)
+    assert kinds(h) == [ChangeKind.Moved, ChangeKind.MountsChanged]
+    assert h.log[1].mounts == "F:\\"
+}
+
+test "an incomplete list never reports a removal" {
+    let h = DeviceHistory.new()
+    let old = picture(move [sample_disk("SN-1", "p1", 1)], move [])
+    let partial = picture(move [], move [])
+    partial.missing = 1
+    h.observe(old, partial)
+    let moving = picture(move [], move [])
+    moving.settled = false
+    h.observe(old, moving)
+    assert h.log.len() == 0
+}
+
+test "the change log is bounded and keeps the newest entries" {
+    let h = DeviceHistory.new()
+    let with = picture(move [sample_disk("SN-1", "p1", 1)], move [])
+    let without = picture(move [], move [])
+    for _i in 0..30 {
+        h.observe(without, with)
+        h.observe(with, without)
+    }
+    assert h.log.len() == CHANGE_LOG_MAX
+    assert h.log[CHANGE_LOG_MAX - 1].kind == ChangeKind.Removed
+}
+
+test "debounce waits for quiet but not forever" {
+    let d = ChangeDebounce.new(5)
+    assert !d.poll(5, 1_000_000_000)
+    assert !d.poll(6, 1_000_000_000)
+    assert !d.poll(7, 1_500_000_000)
+    assert !d.poll(7, 2_100_000_000)
+    assert d.poll(7, 2_200_000_000)
+    assert !d.poll(7, 9_000_000_000)
+    let busy = ChangeDebounce.new(0)
+    let fired = false
+    for i in 1..=31u64 { if busy.poll(i, 10_000_000_000 + i * 100_000_000) { fired = true } }
+    assert fired
+}
+
+test "names from a device cannot carry control or direction characters" {
+    let evil: [u16; 6] = [65u16, 0x202Eu16, 10u16, 66u16, 0u16, 67u16]
+    assert decode_name(evil) == "A??B"
+    let list: [u16; 8] = [67u16, 58u16, 0u16, 68u16, 58u16, 0u16, 0u16, 90u16]
+    assert decode_name_list(list) == ["C:", "D:"]
+    let open: [u16; 2] = [67u16, 58u16]
+    assert decode_name_list(open).len() == 0
+}
+
+/// Two USB sticks with the same serial. Disk "B" refuses to open. Each list call raises `events` while `churn` lasts.
+layer FakeMachine(events: std.sync.Atomic<u64>, churn: u64, live: std.sync.Atomic<u64>): StorageDevice {
+    fn list(class: DeviceClass) -> DeviceList fails { DeviceError } {
+        if class != DeviceClass.Disk { return DeviceList { paths: [], total: 0 } }
+        if events.load(std.sync.Ordering.Relaxed) < churn { let _ = events.fetch_add(1, std.sync.Ordering.Relaxed) }
+        DeviceList { paths: [[67u16, 0u16], [66u16, 0u16], [65u16, 0u16]], total: 4 }
+    }
+    fn open(path: [u16]) -> u64 fails { DeviceError } {
+        if path[0] == 66 { fail DeviceError { win32: 32 } }
+        let _ = live.fetch_add(1, std.sync.Ordering.Relaxed)
+        path[0].to_u64()
+    }
+    fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError } {
+        if q is .UsbPortInfo { .. } { return fixture_usb_port(2, 1).into_vec() }
+        if q is .UsbPortLink { .. } { fail DeviceError { win32: 1 } }
+        let b = zeros(32)
+        match q {
+            DeviceQuery.Identity => return fixture_descriptor(7, "SN-1").into_vec()
+            DeviceQuery.Geometry => {
+                b.put_u32_le(20, 512)
+                b.put_u64_le(24, 1024000)
+            }
+            DeviceQuery.Number => {
+                b.put_u32_le(4, (raw - 60).to_u32())
+                b.put_u32_le(8, std.u32.MAX)
+            }
+            _ => fail DeviceError { win32: 1 }
+        }
+        b.into_vec()
+    }
+    fn close(raw: u64) {
+        let _ = raw
+        let _ = live.fetch_sub(1, std.sync.Ordering.Relaxed)
+    }
+    fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {
+        let _ = path
+        fail DeviceError { win32: 21 }
+    }
+    fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError } {
+        let _ = path
+        UsbLocation { hub: [72u16, 0u16], port: 4 }
+    }
+}
+
+layer FakeWatch(events: std.sync.Atomic<u64>): DeviceWatch {
+    fn start() fails { DeviceError } {}
+    fn count() -> u64 { events.load(std.sync.Ordering.Relaxed) }
+    fn stop() {}
+}
+
+fn discover_fake(churn: u64, events: std.sync.Atomic<u64>, live: std.sync.Atomic<u64>) -> StorageInventory fails { DeviceError } {
+    provide { FakeMachine(events, churn, live), FakeWatch(events) } { discover()? }
+}
+
+test "discovery keeps refused disks sorts by number and closes every handle" {
+    let events: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let inv = discover_fake(1, events, live)?
+    assert inv.settled
+    assert inv.missing == 1
+    assert inv.disks.len() == 3
+    assert inv.disks[0].number == .Some(5u32)
+    assert inv.disks[1].number == .Some(7u32)
+    assert inv.disks[2].number is .None
+    assert inv.disks[2].geometry is .Refused { win32: 32 }
+    assert inv.disks[0].id.basis == IdentityBasis.Path
+    assert inv.disks[0].usb is .Some(u) && u.port == 4 && u.speed == UsbSpeed.High && !u.reduced
+    assert live.load(std.sync.Ordering.Relaxed) == 0
+}
+
+test "discovery admits it when devices never stop changing" {
+    let events: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let live: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    assert !discover_fake(100, events, live)?.settled
+    assert events.load(std.sync.Ordering.Relaxed) == DISCOVERY_ATTEMPTS
+}

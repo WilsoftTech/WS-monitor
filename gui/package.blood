@@ -16,6 +16,7 @@ Package {
     }
     deps: [
         Dep { name: "wilsoft_monitor", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] }
+        Dep { name: "wilsoft_storage", allow_ffi: true, caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 }

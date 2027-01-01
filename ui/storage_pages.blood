@@ -1,0 +1,195 @@
+namespace wilsoft_monitor
+
+// The storage page and the details of one disk. Free space comes from the regular drive samples,
+// because the device inventory is only taken when something changes.
+
+priv fn volume_percent(v: VolumeRaw) -> Metric<f64> {
+    match volume_usage(v) {
+        Metric.Available { value } => .Available { value: value.used_pct }
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+    }
+}
+
+/// "FAT32, DATA" for a drive such as "D:", or empty before the first inventory. Mount paths end in a backslash.
+pub fn drive_note(s: StorageState, root: str) -> str {
+    let .Some(inv) = s.inventory else { return "" }
+    for vol in inv.volumes {
+        if vol.names is .Value { value: n } && n.mounts.contains("$root\\") {
+            if n.fs_error != 0 { return "Filesystem not readable" }
+            return "${n.filesystem}${if n.label.is_empty() { "" } else { ", ${n.label}" }}${if n.read_only { ", read-only" } else { "" }}"
+        }
+    }
+    ""
+}
+
+priv fn disk_rates(t: Telemetry, number: Option<u32>) -> str {
+    let .Some(want) = number else { return "--" }
+    for d in t.disks {
+        if counter_disk_number(d.name) == .Some(want) {
+            return "Read ${metric_cell(d.read_bps, format_rate)}   Write ${metric_cell(d.write_bps, format_rate)}   Active ${metric_cell(d.active_pct, format_percent)}"
+        }
+    }
+    "--"
+}
+
+priv fn disk_capacity(d: wilsoft_storage.PhysicalDisk) -> str {
+    match d.geometry {
+        wilsoft_storage.Reply.Value { value: g } => format_bytes_iec(g.capacity_bytes)
+        wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => wilsoft_storage.reply_status(d.geometry, wilsoft_storage.disk_bus(d))
+    }
+}
+
+priv fn media_label(d: wilsoft_storage.PhysicalDisk) -> str {
+    match d.rotating {
+        wilsoft_storage.Reply.Value { value: spins } => if spins { "Mechanical disk" } else { "Solid state" }
+        wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => "Not reported by the device"
+    }
+}
+
+pub fn connection_label(d: wilsoft_storage.PhysicalDisk) -> str {
+    let bus = wilsoft_storage.bus_label(wilsoft_storage.disk_bus(d))
+    if d.usb is .Some(u) { "$bus, ${wilsoft_storage.usb_speed_label(u.speed)}" } else { bus }
+}
+
+priv fn join_or(parts: Vec<str>, none: str) -> str {
+    if parts.len() == 0 { none.clone() } else { std.text.join(parts, ", ") }
+}
+
+pub fn ago_label(now_ns: u64, at_ns: u64) -> str {
+    let sec = if now_ns > at_ns { (now_ns - at_ns) / NS_PER_SEC } else { 0 }
+    if sec < 60 { "$sec s ago" } else if sec < 3600 { "${sec / 60} min ago" } else { "${sec / 3600} h ago" }
+}
+
+pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    if s.storage.selected is .Some(path) && s.storage.inventory is .Some(inv) && find_disk(inv, path) is .Some(i) {
+        draw_disk_details(s, p, l, inv, inv.disks[i], mut v)
+        return
+    }
+    let t = s.telemetry
+    rate_chart(p, mut v, "history", "DISK THROUGHPUT", t.read_series, "Read", t.write_series, "Write", l.width, s.config.refresh_interval_ms)
+    draw_disk_cards(s, p, l, mut v)
+    card_grid(mut v, "volumes", l) { mut v =>
+        for i in 0..t.volumes.len() {
+            let vol = t.volumes[i]
+            let usage = volume_usage(vol)
+            let pct = volume_percent(vol)
+            let detail = match usage {
+                Metric.Available { value } => "Used ${format_bytes_iec(value.used_bytes)} of ${format_bytes_iec(value.total_bytes)}   Free to you ${format_bytes_iec(vol.available_bytes)}"
+                Metric.Unavailable { .. } => ""
+            }
+            let level = classify_utilization(pct, s.config.mem_warn_pct, s.config.mem_crit_pct)
+            let about = drive_note(s.storage, vol.root)
+            let title = fit_text(mut v, "${vol.root}  ${drive_kind_label(vol.kind)}${if about.is_empty() { "" } else { "  $about" }}", font_ui(11.0, ui.FACE_SEMIBOLD), l.card_width - CARD_PAD * 2.0 - 2.0)
+            gauge_card(p, mut v, "vol_${vol.root}", title, pct, detail, if level == HealthLevel.Nominal { p.accent_soft } else { health_color(p, level) })
+        }
+    }
+    if t.volumes.len() == 0 { collector_empty(p, mut v, t.volume_health, "drives") }
+    draw_device_log(s, p, mut v)
+    note(p, mut v, "define", "Active is the share of time the disk was busy. Network drives are listed but not polled, because an unreachable share can stall for many seconds. This page only reads device information.")
+}
+
+priv fn draw_disk_cards(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let .Some(inv) = s.storage.inventory else {
+        card(p, mut v, "disks", "PHYSICAL DISKS") { mut v => collector_empty(p, mut v, s.storage.health, "disks") }
+        return
+    }
+    if inv.disks.len() == 0 { card(p, mut v, "disks", "PHYSICAL DISKS") { mut v => empty_state(p, mut v, "none", "No disks found", "Windows reported an empty list.") } }
+    if s.storage.last_error != 0 { note(p, mut v, "stale", "The last device check failed (Windows error ${s.storage.last_error}). The list below is from the check before it.") }
+    if inv.missing > 0 { note(p, mut v, "missing", "${inv.missing} devices could not be identified and are not listed.") }
+    if !inv.settled { note(p, mut v, "moving", "Devices were still changing during the last check. Press Refresh to check again.") }
+    card_grid(mut v, "disks", l) { mut v =>
+        for i in 0..inv.disks.len() {
+            let d = inv.disks[i]
+            let title = fit_text(mut v, wilsoft_storage.disk_title(d), font_ui(11.0, ui.FACE_SEMIBOLD), l.card_width - CARD_PAD * 2.0 - 2.0)
+            card(p, mut v, "disk_$i", title) { mut v =>
+                let big = v.style(style_mono(24.0, p.text))
+                v.text("capacity", disk_capacity(d), big)
+                note(p, mut v, "link", connection_label(d))
+                note(p, mut v, "mounts", "Drives: ${join_or(wilsoft_storage.disk_mounts(inv, d), "none")}")
+                note(p, mut v, "rates", disk_rates(s.telemetry, d.number))
+                action_button(p, mut v, "open", "Details", "Identity, connection and partitions", true, .OpenDisk { path: .Some(d.id.path.clone()) })
+            }
+        }
+    }
+}
+
+priv fn draw_device_log(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let log = s.storage.history.log
+    card(p, mut v, "changes", "DEVICE CHANGES") { mut v =>
+        if log.len() == 0 { note(p, mut v, "none", "No disk has been connected or removed since the monitor started.") }
+        for k in 0..std.num.min(log.len(), 8) {
+            let c = log[log.len() - 1 - k]
+            kv_row(p, mut v, "change_$k", "${wilsoft_storage.change_label(c.kind)}: ${c.disk}", "${if c.mounts.is_empty() { "" } else { "${c.mounts}   " }}${ago_label(s.now_ns, c.at_ns)}")
+        }
+        if !s.storage.watching { note(p, mut v, "blind", "Windows refused device notifications. Press Refresh after connecting a disk.") }
+    }
+}
+
+priv fn draw_disk_details(s: AppState, p: Palette, l: PageLayout, inv: wilsoft_storage.StorageInventory, d: wilsoft_storage.PhysicalDisk, mut v: ui.View<AppMsg>) {
+    let bus = wilsoft_storage.disk_bus(d)
+    action_button(p, mut v, "back", "All disks", "Back to the storage page", true, .OpenDisk { path: .None })
+    let title = fit_text(mut v, wilsoft_storage.disk_title(d), font_ui(11.0, ui.FACE_SEMIBOLD), l.width - CARD_PAD * 2.0 - 2.0)
+    card(p, mut v, "identity", title) { mut v =>
+        kv_row(p, mut v, "capacity", "Capacity", disk_capacity(d))
+        kv_row(p, mut v, "media", "Type", media_label(d))
+        match d.identity {
+            wilsoft_storage.Reply.Value { value: id } => {
+                kv_row(p, mut v, "firmware", "Firmware", if id.firmware.is_empty() { "Not reported" } else { id.firmware })
+                kv_row(p, mut v, "removable", "Removable media", if id.removable { "Yes" } else { "No" })
+                kv_row(p, mut v, "serial", "Serial number", if id.serial.is_empty() { "Not reported" } else if s.storage.show_serials { id.serial } else { "Hidden" })
+                if !id.serial.is_empty() {
+                    let on = s.storage.show_serials
+                    action_button(p, mut v, "serials", if on { "Hide serial number" } else { "Show serial number" }, "Serial numbers identify your device", true, .ShowSerials { on: !on })
+                }
+            }
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => kv_row(p, mut v, "refused", "Identity", wilsoft_storage.reply_status(d.identity, bus))
+        }
+        kv_row(p, mut v, "sectors", "Sector size", match d.sectors {
+            wilsoft_storage.Reply.Value { value: z } => "${z.logical} B logical, ${z.physical} B physical"
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => wilsoft_storage.reply_status(d.sectors, bus)
+        })
+        kv_row(p, mut v, "rates", "Activity", disk_rates(s.telemetry, d.number))
+        if d.id.basis == wilsoft_storage.IdentityBasis.Path {
+            note(p, mut v, "weak", "This disk has no unique serial number, so it is recognised only by the port it is in. If it moves, it will appear as a new disk.")
+        }
+    }
+    card(p, mut v, "connection", "CONNECTION") { mut v =>
+        kv_row(p, mut v, "bus", "Connected by", wilsoft_storage.bus_label(bus))
+        if d.usb is .Some(u) {
+            kv_row(p, mut v, "speed", "Link speed", wilsoft_storage.usb_speed_label(u.speed))
+            kv_row(p, mut v, "port", "Hub port", "${u.port}")
+            kv_row(p, mut v, "ids", "Vendor and product ID", "${hex4(u.device.vendor_id.to_u32())}:${hex4(u.device.product_id.to_u32())}")
+            if u.reduced { note(p, mut v, "slow", "This device can run faster than its current link. Try a faster port or cable.") }
+        } else if bus is .Usb {
+            note(p, mut v, "noport", "Windows did not say which USB port this disk is on.")
+        }
+    }
+    card(p, mut v, "partitions", "PARTITIONS") { mut v =>
+        match d.layout {
+            wilsoft_storage.Reply.Value { value: layout } => {
+                if layout.partitions.len() == 0 { empty_state(p, mut v, "none", "No partitions", "Windows found no partition table entries on this disk.") }
+                for part in layout.partitions {
+                    let names: Vec<str> = []
+                    let spanned = false
+                    for i in wilsoft_storage.volumes_in_partition(inv, d, part.number) {
+                        names.push(partition_volume(inv.volumes[i]))
+                        if wilsoft_storage.volume_disk_count(inv.volumes[i]) > 1 { spanned = true }
+                    }
+                    let kind = wilsoft_storage.partition_type_label(part.type_id)
+                    kv_row(p, mut v, "part_${part.number}", "${part.number}  ${join_or(names, kind)}", format_bytes_iec(part.length_bytes))
+                    if spanned { note(p, mut v, "span_${part.number}", "This volume uses more than one disk.") }
+                }
+            }
+            wilsoft_storage.Reply.Refused { .. } | wilsoft_storage.Reply.Malformed { .. } => note(p, mut v, "refused", wilsoft_storage.reply_status(d.layout, bus))
+        }
+    }
+}
+
+priv fn partition_volume(vol: wilsoft_storage.StorageVolume) -> str {
+    let title = wilsoft_storage.volume_title(vol)
+    if vol.names is .Value { value: n } {
+        if n.fs_error != 0 { return "$title, filesystem not readable" }
+        return "$title, ${n.filesystem}"
+    }
+    title
+}

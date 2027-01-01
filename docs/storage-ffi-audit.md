@@ -19,9 +19,18 @@ Scope: `storage/storage_native.c` and `storage/device.blood`. Reviewed 2027-01-0
 | Unrestricted device control | Not reachable. Unknown operations are refused | Stress run used operations 0, 16 and 17 |
 | Data access | Reading is denied on all six handles tested | Stress run |
 
+## S02 additions
+
+| Area | Finding | Evidence |
+|---|---|---|
+| Callback from a Windows thread | Only raises a counter. Reads no event data and calls no Blood code | Code review |
+| Starting and stopping the watch | Guarded by a lock that the callback never takes, so unregistering cannot deadlock | Two threads for 15 s |
+| Path and buffer sizes | Wrong sizes and missing terminators are refused | AddressSanitizer and UndefinedBehaviorSanitizer, 60,750 device paths |
+| Handles | 77 before and after | Same run |
+
 ## Low-severity limits
 
-1. **Device replaced between listing and opening.** A device without a serial number has a path based on its port, so another one could take its place. Harmless for read-only queries. S02 must check identity after opening, and S05 before every write.
+1. **Device replaced between listing and opening.** A device without a serial number has a path based on its port, so another one could take its place. Harmless for read-only queries. S02 reads each disk through one handle and repeats the pass if devices change. S05 must check identity before every write.
 2. **No time limit.** Queries are synchronous, and a failing disk can hold one for many seconds. They must never run on the interface thread.
 3. **Linear handles rely on one service.** `StorageDevice.query` accepts a plain number. Application code should use `open_device` and `DeviceHandle` only.
 4. **Path length.** Paths over 511 characters are skipped. The gap shows in the reported total.

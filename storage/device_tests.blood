@@ -18,6 +18,14 @@ layer ScriptedStorage(reply: Vec<u8>, error: u32, live: std.sync.Atomic<u64>): S
         reply.clone()
     }
     fn close(raw: u64) { let _ = live.fetch_sub(raw, std.sync.Ordering.Relaxed) }
+    fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {
+        let _ = path
+        fail DeviceError { win32: 50 }
+    }
+    fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError } {
+        let _ = path
+        fail DeviceError { win32: 50 }
+    }
 }
 
 fn read_model(path: [u16]) -> str needs { StorageDevice } fails { DeviceError, ParseError } {

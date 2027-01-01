@@ -9,7 +9,7 @@ Package {
         windows: Link {
             c_sources: ["storage_native.c"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
-            libs: ["kernel32", "setupapi"]
+            libs: ["kernel32", "setupapi", "cfgmgr32"]
         }
     }
 }

@@ -6,6 +6,7 @@
 // Safety invariants:
 // - Devices are opened with a desired access of 0. Windows then refuses data reads, data writes and
 //   every control code that needs read or write access, whatever this code asks for.
+// - The only state kept between calls is the device watch: one counter and its registrations.
 // - Callers choose an operation number, never a control code. Unknown numbers are rejected.
 // - Replies never exceed the capacity the caller passes, and no caller pointer is kept.
 // - The Win32 error is captured immediately after the call that failed.
@@ -15,6 +16,8 @@
 #include <initguid.h> // must come first: it makes the headers below define their GUIDs
 #include <winioctl.h>
 #include <setupapi.h>
+#include <cfgmgr32.h>
+#include <devpkey.h>
 #include <usbiodef.h>
 #include <usbioctl.h>
 #include <nvme.h>
@@ -227,4 +230,125 @@ int32_t wst_query(uint64_t handle, uint32_t op, uint32_t arg, uint8_t *out, size
         *error = ERROR_NOT_SUPPORTED;
         return 0;
     }
+}
+
+// ---- Volume names and mounts ----
+enum { WST_LABEL_UNITS = 64, WST_MOUNT_UNITS = 1024 };
+
+static int path_ok(const uint16_t *path, size_t units) {
+    return units > 0 && units <= WST_PATH_UNITS && path[units - 1] == 0;
+}
+
+// Reads the label, filesystem name and mount paths of a volume, given its device interface path.
+// `text` receives three fixed regions: label, filesystem, then a double-NUL-terminated mount list.
+// A volume whose filesystem cannot be read still succeeds: `fs_error` says why.
+int32_t wst_volume(const uint16_t *path, size_t units, uint16_t *text, size_t text_units,
+                   uint32_t *flags, uint32_t *fs_error, uint32_t *error) {
+    *flags = *fs_error = *error = 0;
+    memset(text, 0, text_units * sizeof(*text));
+    if (!path_ok(path, units) || text_units != 2 * WST_LABEL_UNITS + WST_MOUNT_UNITS) { *error = ERROR_INVALID_PARAMETER; return 0; }
+    wchar_t device[WST_PATH_UNITS + 1], name[64];
+    memcpy(device, path, (units - 1) * sizeof(wchar_t));
+    device[units - 1] = L'\\';
+    device[units] = 0;
+    DWORD old = 0;
+    BOOL mode_set = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old);
+    int32_t ok = 0;
+    if (!GetVolumeNameForVolumeMountPointW(device, name, 64)) {
+        *error = GetLastError();
+    } else {
+        DWORD used = 0, fs_flags = 0;
+        wchar_t *mounts = (wchar_t *)text + 2 * WST_LABEL_UNITS;
+        if (GetVolumePathNamesForVolumeNameW(name, mounts, WST_MOUNT_UNITS, &used)) {
+            ok = 1;
+            if (GetVolumeInformationW(name, (wchar_t *)text, WST_LABEL_UNITS, NULL, NULL, &fs_flags, (wchar_t *)text + WST_LABEL_UNITS, WST_LABEL_UNITS)) *flags = fs_flags;
+            else *fs_error = GetLastError();
+        } else {
+            *error = GetLastError();
+        }
+    }
+    if (mode_set) SetThreadErrorMode(old, NULL);
+    return ok;
+}
+
+// ---- Disk to USB port ----
+// Climbs from a disk to the nearest device whose parent is a USB hub. `port` stays 0 when there is none.
+int32_t wst_usb_location(const uint16_t *path, size_t units, uint16_t *hub, size_t hub_units, uint32_t *port, uint32_t *error) {
+    *port = *error = 0;
+    memset(hub, 0, hub_units * sizeof(*hub));
+    if (!path_ok(path, units) || hub_units != WST_PATH_UNITS) { *error = ERROR_INVALID_PARAMETER; return 0; }
+    wchar_t id[MAX_DEVICE_ID_LEN];
+    ULONG size = sizeof(id);
+    DEVPROPTYPE type = 0;
+    DEVINST node = 0;
+    CONFIGRET cr = CM_Get_Device_Interface_PropertyW((const wchar_t *)path, &DEVPKEY_Device_InstanceId, &type, (PBYTE)id, &size, 0);
+    if (cr == CR_SUCCESS) cr = type == DEVPROP_TYPE_STRING ? CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) : CR_WRONG_TYPE;
+    if (cr != CR_SUCCESS) { *error = CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE); return 0; }
+    for (int depth = 0; depth < 8; depth++) {
+        DEVINST parent = 0;
+        if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS) return 1; // the root: not behind a hub
+        cr = CM_Get_Device_IDW(parent, id, MAX_DEVICE_ID_LEN, 0);
+        if (cr == CR_SUCCESS) {
+            GUID guid = GUID_DEVINTERFACE_USB_HUB;
+            cr = CM_Get_Device_Interface_ListW(&guid, id, (wchar_t *)hub, (ULONG)hub_units, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        }
+        if (cr != CR_SUCCESS) { *error = CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE); return 0; }
+        if (hub[0]) {
+            ULONG address = 0;
+            size = sizeof(address);
+            cr = CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_Address, &type, (PBYTE)&address, &size, 0);
+            if (cr == CR_SUCCESS && type != DEVPROP_TYPE_UINT32) cr = CR_WRONG_TYPE;
+            if (cr != CR_SUCCESS) { *error = CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE); return 0; }
+            *port = address;
+            return 1;
+        }
+        node = parent;
+    }
+    return 1;
+}
+
+// ---- Device arrival and removal ----
+// Windows calls back on its own thread. The callback only counts; Blood polls the count and looks
+// again at every device, so no event data and no pointer ever crosses over.
+static volatile LONG64 wst_events;
+static SRWLOCK wst_watch_lock = SRWLOCK_INIT;
+static HCMNOTIFICATION wst_watches[2];
+
+static DWORD CALLBACK on_device_event(HCMNOTIFICATION h, PVOID ctx, CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA data, DWORD size) {
+    (void)h; (void)ctx; (void)action; (void)data; (void)size;
+    InterlockedIncrement64(&wst_events);
+    return ERROR_SUCCESS;
+}
+
+// Unregistering waits for callbacks in progress. The callback takes no lock, so this cannot deadlock.
+static void drop_watches(void) {
+    for (int i = 0; i < 2; i++) {
+        if (wst_watches[i]) CM_Unregister_Notification(wst_watches[i]);
+        wst_watches[i] = NULL;
+    }
+}
+
+// Starting twice is harmless. There is one watch per process.
+int32_t wst_watch_start(uint32_t *error) {
+    *error = 0;
+    const GUID *classes[2] = { &GUID_DEVINTERFACE_DISK, &GUID_DEVINTERFACE_VOLUME };
+    AcquireSRWLockExclusive(&wst_watch_lock);
+    for (int i = 0; i < 2 && *error == 0; i++) {
+        if (wst_watches[i]) continue;
+        CM_NOTIFY_FILTER filter = { .cbSize = sizeof(filter), .FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE };
+        filter.u.DeviceInterface.ClassGuid = *classes[i];
+        CONFIGRET cr = CM_Register_Notification(&filter, NULL, on_device_event, &wst_watches[i]);
+        if (cr != CR_SUCCESS) { wst_watches[i] = NULL; *error = CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE); }
+    }
+    if (*error) drop_watches();
+    ReleaseSRWLockExclusive(&wst_watch_lock);
+    return *error == 0;
+}
+
+uint64_t wst_watch_count(void) { return (uint64_t)InterlockedCompareExchange64(&wst_events, 0, 0); }
+
+void wst_watch_stop(void) {
+    AcquireSRWLockExclusive(&wst_watch_lock);
+    drop_watches();
+    ReleaseSRWLockExclusive(&wst_watch_lock);
 }

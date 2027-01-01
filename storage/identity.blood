@@ -1,0 +1,59 @@
+namespace wilsoft_storage
+
+/// What a disk is recognised by. `Path` means the serial number cannot be trusted, so the disk is
+/// recognised only while it stays in the same place, and its history may be incomplete.
+@derive(Copy, Eq)
+pub enum IdentityBasis {
+    Serial
+    Path
+}
+
+/// `fingerprint` joins bus, model, serial and capacity. It is empty when the device did not report
+/// enough to compare. It contains the serial number, as can `path`: never display either.
+pub struct DiskIdentity {
+    pub basis: IdentityBasis
+    pub fingerprint: str
+    pub path: str
+}
+
+/// Cheap devices ship with blank, short or filler serial numbers, which many units share.
+pub fn serial_is_usable(serial: str) -> bool {
+    if serial.len() < 4 || serial.contains("?") { return false }
+    for i in 1..serial.len() { if serial.byte(i) != serial.byte(0) { return true } }
+    false
+}
+
+/// Device text holds only printable ASCII, so a line break cannot be forged inside a field.
+pub fn disk_identity(path: str, d: DeviceIdentity, capacity_bytes: u64) -> DiskIdentity {
+    DiskIdentity {
+        basis: if serial_is_usable(d.serial) { .Serial } else { .Path }
+        fingerprint: "${bus_label(d.bus)}\n${d.vendor}\n${d.model}\n${d.serial}\n$capacity_bytes"
+        path: path.clone()
+    }
+}
+
+pub fn unknown_identity(path: str) -> DiskIdentity {
+    DiskIdentity { basis: .Path, fingerprint: "", path: path.clone() }
+}
+
+/// Two connected disks with the same fingerprint prove that its serial number is not unique.
+pub fn demote_duplicates(mut ids: Vec<DiskIdentity>) {
+    let repeated: Vec<u64> = []
+    for i in 0..ids.len() {
+        for j in 0..ids.len() {
+            if i != j && !ids[i].fingerprint.is_empty() && ids[i].fingerprint == ids[j].fingerprint {
+                repeated.push(i)
+                break
+            }
+        }
+    }
+    for i in repeated { ids[i].basis = .Path }
+}
+
+/// Whether two sightings are the same disk. In one place, only contrary evidence separates them: a
+/// device that did not answer once is not a new device. In another place, a trusted serial is required.
+pub fn same_disk(a: DiskIdentity, b: DiskIdentity) -> bool {
+    let known = !a.fingerprint.is_empty() && !b.fingerprint.is_empty()
+    if a.path == b.path { return !known || a.fingerprint == b.fingerprint }
+    known && a.basis == IdentityBasis.Serial && b.basis == IdentityBasis.Serial && a.fingerprint == b.fingerprint
+}

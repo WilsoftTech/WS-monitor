@@ -27,9 +27,9 @@ The Phase 02 report recommends validating GPU counters and deciding on text rend
 - Configurable threshold alerts and local diagnostics export (JSON/CSV).
 - Custom Wilsoft Labs brand mark integration once official asset is supplied.
 
-## Storage Intelligence (S01 complete, awaiting approval for S02)
+## Storage Intelligence (S01 complete, S02 complete, awaiting review)
 
-A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md`.
+A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md` and `docs/storage-phase-s02-report.md`.
 
 | Phase | Scope |
 |---|---|

@@ -10,6 +10,9 @@ pub enum AppMsg {
     SortBy { pub by: ProcessSort }
     ProcessPage { pub page: u64 }
     Change { pub settings: UserSettings }
+    /// Opens one disk by device path, or the list for `.None`.
+    OpenDisk { pub path: Option<str> }
+    ShowSerials { pub on: bool }
     Quit
 }
 
@@ -43,6 +46,7 @@ pub struct AppState {
     pub settings_status: SettingsStatus
     pub profile: ProfileMode
     pub telemetry: Telemetry
+    pub storage: StorageState
     pub now_ns: u64
     pub dropped: u64
     pub search: str
@@ -78,6 +82,7 @@ pub fn app_state_with(base: MonitorConfig, settings: UserSettings, status: Setti
         settings_status: status
         profile: .Full
         telemetry: Telemetry.new(cfg.history_capacity, cfg.refresh_interval_ms * NS_PER_MS)
+        storage: StorageState.new()
         now_ns: std.perf.now_ns()
         dropped: 0
         search: ""
@@ -174,6 +179,12 @@ pub fn app_update(mut state: AppState, move msg: AppMsg) {
         }
         AppMsg.ProcessPage { page } => state.process_page = page
         AppMsg.Change { settings } => app_change_settings(mut state, settings)
+        AppMsg.OpenDisk { path } => {
+            state.storage.selected = path
+            // Serial numbers are shown for one visit only.
+            state.storage.show_serials = false
+        }
+        AppMsg.ShowSerials { on } => state.storage.show_serials = on
         AppMsg.Tick | AppMsg.ManualRefresh | AppMsg.Quit => {}
     }
 }
@@ -207,7 +218,7 @@ priv fn register_fonts(mut runner: ui.app.Runner<ui.app.Main, AppMsg>) needs { u
     for face in [ui.FACE_MONO, ui.FACE_TABULAR_MONO] { runner.font(face, "JetBrains Mono, Consolas", 0u8) }
 }
 
-priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, disks: std.sync.Channel<StorageUpdate>, disk_ctl: StorageControl, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let runner: ui.app.Runner<ui.app.Main, AppMsg> = ui.app.Runner.open()
     defer runner.close()
     register_fonts(mut runner)
@@ -217,10 +228,15 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
             match move msg {
                 AppMsg.Tick => {
                     while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
+                    while disks.try_recv() is .Ok(update) { s.storage.ingest(move update) }
+                    if s.storage.drives_changed(s.telemetry.volumes) { disk_ctl.request_refresh() }
                     s.now_ns = std.perf.now_ns()
                     s.dropped = ctl.dropped_batches()
                 }
-                AppMsg.ManualRefresh => ctl.request_refresh()
+                AppMsg.ManualRefresh => {
+                    ctl.request_refresh()
+                    disk_ctl.request_refresh()
+                }
                 AppMsg.Quit => quit_now = true
                 AppMsg.Change { settings } => {
                     app_change_settings(mut s, settings)
@@ -238,7 +254,7 @@ priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, c
 
 /// Runs the window on this thread and every collector on one background task.
 /// `page` and `profile` override the saved start page for visual checks and profiling.
-pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: ProfileMode) -> u8 needs { SystemProbe, TelemetryProbe, ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: ProfileMode) -> u8 needs { SystemProbe, TelemetryProbe, wilsoft_storage.StorageDevice, wilsoft_storage.DeviceWatch, ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
     let dir = settings_dir()
     let (settings, status) = load_settings(dir)
     let state = app_state_with(cfg, settings, status, env_overrides())
@@ -246,18 +262,24 @@ pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: Pr
     if page is .Some(n) { state.active_nav = n }
     let ch: std.sync.Channel<TelemetryBatch> = std.sync.Channel.new(SAMPLER_QUEUE)
     let ctl = SamplerControl.new(state.config.refresh_interval_ms, state.settings.process_refresh_ms)
+    let disks: std.sync.Channel<StorageUpdate> = std.sync.Channel.new(STORAGE_QUEUE)
+    let disk_ctl = StorageControl.new()
     let code: u8 = if profile == ProfileMode.Minimal || profile == ProfileMode.Static {
-        window_loop(mut state, ch, ctl, dir)
+        window_loop(mut state, ch, ctl, disks, disk_ctl, dir)
     } else {
         scope {
             let worker = fork { run_sampler(ch, ctl) }
-            let result = window_loop(mut state, ch, ctl, dir)
+            let scout = fork { run_storage_worker(disks, disk_ctl) }
+            let result = window_loop(mut state, ch, ctl, disks, disk_ctl, dir)
             ctl.request_stop()
+            disk_ctl.request_stop()
             std.tasks.Task.join_ok(move worker)
+            std.tasks.Task.join_ok(move scout)
             result
         }
     }
     std.sync.Channel.release(move ch)
+    std.sync.Channel.release(move disks)
     code
 }
 

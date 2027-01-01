@@ -84,6 +84,8 @@ priv fn collectors_card(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
         collector_row(p, mut v, "net", "Network", t.net_health, t.net_health.state(s.now_ns, fast))
         collector_row(p, mut v, "proc", "Processes", t.process_health, t.process_health.state(s.now_ns, slow))
         collector_row(p, mut v, "vol", "Volumes", t.volume_health, t.volume_health.state(s.now_ns, VOLUME_REFRESH_MS * NS_PER_MS))
+        // Runs on demand, so it has no interval to be late for.
+        collector_row(p, mut v, "devices", "Disk details", s.storage.health, if s.storage.health.samples == 0 { .Waiting } else if s.storage.health.last_ok { .Healthy } else { .Failing })
     }
 }
 
@@ -176,36 +178,6 @@ pub fn draw_memory_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<A
             Metric.Unavailable { .. } => collector_empty(p, mut v, t.perf_health, "memory details")
         }
         note(p, mut v, "define", "Physical memory is installed RAM. Commit charge is memory Windows has promised to programs, backed by RAM or the page file, so its limit can exceed installed RAM.")
-    }
-}
-
-pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
-    let t = s.telemetry
-    rate_chart(p, mut v, "history", "DISK THROUGHPUT", t.read_series, "Read", t.write_series, "Write", l.width, s.config.refresh_interval_ms)
-    card_grid(mut v, "volumes", l) { mut v =>
-        for i in 0..t.volumes.len() {
-            let vol = t.volumes[i]
-            let usage = volume_usage(vol)
-            let pct: Metric<f64> = match usage {
-                Metric.Available { value } => .Available { value: value.used_pct }
-                Metric.Unavailable { reason } => .Unavailable { reason: reason }
-            }
-            let detail = match usage {
-                Metric.Available { value } => "Used ${format_bytes_iec(value.used_bytes)} of ${format_bytes_iec(value.total_bytes)}   Free to you ${format_bytes_iec(vol.available_bytes)}"
-                Metric.Unavailable { .. } => ""
-            }
-            let level = classify_utilization(pct, s.config.mem_warn_pct, s.config.mem_crit_pct)
-            gauge_card(p, mut v, "vol_${vol.root}", "${vol.root}  ${drive_kind_label(vol.kind)}", pct, detail, if level == HealthLevel.Nominal { p.accent_soft } else { health_color(p, level) })
-        }
-    }
-    if t.volumes.len() == 0 { collector_empty(p, mut v, t.volume_health, "drives") }
-    card(p, mut v, "disks", "PHYSICAL DISKS") { mut v =>
-        if t.disks.len() == 0 { collector_empty(p, mut v, t.perf_health, "disks") }
-        for i in 0..t.disks.len() {
-            let d = t.disks[i]
-            kv_row(p, mut v, "disk_${d.name}", "Disk ${d.name}", "Read ${metric_cell(d.read_bps, format_rate)}   Write ${metric_cell(d.write_bps, format_rate)}   Active ${metric_cell(d.active_pct, format_percent)}")
-        }
-        note(p, mut v, "define", "Active is the share of time the disk was busy. Network drives are listed but not polled, because an unreachable share can stall for many seconds.")
     }
 }
 

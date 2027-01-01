@@ -4,7 +4,8 @@
 
 ```text
 Windows storage drivers
-    │  one of 15 fixed queries, through a handle with no read or write access
+    │  15 fixed queries through handles with no read or write access,
+    │  plus volume names, USB location and a device event counter
 storage/storage_native.c     opens, asks, returns raw bytes and the error code
     │
 storage/device.blood         StorageDevice service, linear DeviceHandle
@@ -16,10 +17,18 @@ storage/usb.blood            device descriptor, port, link speed
 storage/capability.blood     bus type, support status
 storage/bytes.blood          bounds-checked readers used by every parser
     │
+storage/query.blood          one outcome type: reading, refusal or bad reply
+storage/discovery.blood      joins disks, partitions, volumes and USB ports
+storage/identity.blood       decides whether two sightings are the same disk
+storage/changes.blood        change history and event debounce
+    │
+storage_worker.blood         the desktop program's background task and page state
+ui/storage_pages.blood       storage page and disk details
+
 storage/probe/               read-only command-line probe
 ```
 
-`storage/` is its own package, `wilsoft_storage`, with no host capabilities. The desktop and command-line programs do not use it yet, so Phase S01 changes nothing in them.
+`storage/` is its own package, `wilsoft_storage`, with no host capabilities. The desktop program uses it since Phase S02. The command-line program does not.
 
 ## Decisions
 
@@ -27,19 +36,20 @@ storage/probe/               read-only command-line probe
 |---|---|---|
 | Separate package | Its capability list is empty, which the compiler enforces. It builds and tests alone | One more manifest |
 | One folder level, not the 13 folders in the brief | Blood names definitions by namespace, not by folder. Empty modules are unwanted | Later phases add files as they need them |
-| C bridge, although direct Blood calls work | The query list is fixed in compiled code, the error code is captured at once, and offsets are checked against the SDK headers | About 230 lines of C to audit |
+| C bridge, although direct Blood calls work | The query list is fixed in compiled code, the error code is captured at once, and offsets are checked against the SDK headers | About 350 lines of C to audit |
 | C returns bytes, Blood parses | Parsing is where hostile or broken data does harm, and Blood checks every access | Offsets appear in both files |
 | Open with zero access | Windows itself then blocks data reads and writes | Exact length, ATA S.M.A.R.T. and scanning need another path |
 | Identify devices by interface path, never by drive letter | Letters move between devices | Paths also change with the port for devices without a serial number |
 | Health log asked of the adapter | It describes the controller, so several namespaces do not duplicate it | None |
 | 128-bit counters kept whole | Converting early could overflow silently | Callers must handle "does not fit" |
 | A bad reply gives no reading | A partly parsed health log is worse than none | A device with one wrong field shows nothing for that query |
+| The notification callback only counts | Nothing crosses from a Windows thread into Blood. Everything is read again, so no event detail can be missed | One full pass per change |
+| Discovery has its own task | A stuck disk must not stop the CPU and memory readings | One more thread |
 
 ## Planned additions
 
 | Phase | Addition |
 |---|---|
-| S02 | Discovery model, identity rules, arrival and removal events, overview page |
 | S03 | Health rules, temperature polling, an elevated helper for ATA |
 | S04 | Scanner in its own worker, with a separate read-only data handle |
 | S05 | Test-file engine, behind a separate write service |
@@ -48,7 +58,7 @@ storage/probe/               read-only command-line probe
 
 Long tasks will follow the existing `sampler.blood` pattern: one background task, a bounded queue and a stop flag. One lock per physical disk will prevent two intensive tests on the same device.
 
-## Identity rules for S02
+## Identity rules
 
 1. Combine bus, model, serial number and capacity.
 2. A missing, blank or repeated serial number is not an identity. Keep those devices apart by interface path, and say that their history may be incomplete.

@@ -1,0 +1,171 @@
+namespace wilsoft_monitor
+
+// Invented devices only.
+
+fn stick(path: str, serial: str, number: u32) -> wilsoft_storage.PhysicalDisk {
+    let d = wilsoft_storage.DeviceIdentity { vendor: "ACME", model: "Stick", firmware: "1", serial: serial.clone(), bus: .Usb, removable: true }
+    wilsoft_storage.PhysicalDisk {
+        id: wilsoft_storage.disk_identity(path, d, 1000)
+        number: .Some(number)
+        identity: .Value { value: d }
+        geometry: .Refused { win32: 21 }
+        sectors: .Refused { win32: 1 }
+        rotating: .Refused { win32: 1 }
+        layout: .Refused { win32: 21 }
+        usb: .None
+    }
+}
+
+fn found(move disks: Vec<wilsoft_storage.PhysicalDisk>) -> StorageUpdate {
+    StorageUpdate {
+        watching: true, timestamp_ns: 9, latency_ns: 1
+        result: .Ok(wilsoft_storage.StorageInventory { disks: disks, volumes: [], missing: 0, settled: true, timestamp_ns: 9, latency_ns: 1 })
+    }
+}
+
+fn failed(win32: u32) -> StorageUpdate {
+    StorageUpdate { watching: true, timestamp_ns: 9, latency_ns: 1, result: .Err(wilsoft_storage.DeviceError { win32: win32 }) }
+}
+
+test "a failed device check keeps the last picture and reports the error" {
+    let s = StorageState.new()
+    s.ingest(found(move [stick("p1", "SN-1", 1)]))
+    s.ingest(failed(55))
+    assert s.last_error == 55
+    assert s.inventory is .Some(inv) && inv.disks.len() == 1
+    assert s.history.log.len() == 0
+    s.ingest(found(move [stick("p1", "SN-1", 1)]))
+    assert s.last_error == 0
+    assert s.history.log.len() == 0
+}
+
+test "details close when their disk is removed" {
+    let s = StorageState.new()
+    s.ingest(found(move [stick("p1", "SN-1", 1), stick("p2", "SN-2", 2)]))
+    s.selected = .Some("p2")
+    s.ingest(found(move [stick("p1", "SN-1", 1), stick("p2", "SN-2", 2)]))
+    assert s.selected is .Some(_)
+    s.ingest(found(move [stick("p1", "SN-1", 1)]))
+    assert s.selected is .None
+    assert s.history.log.len() == 1
+}
+
+fn drive(root: str, state: VolumeState, total: u64, free: u64) -> VolumeRaw {
+    VolumeRaw { root: root.clone(), kind: .Removable, state: state, total_bytes: total, free_bytes: free, available_bytes: free }
+}
+
+test "only a real drive change asks for a new device check" {
+    let s = StorageState.new()
+    assert !s.drives_changed([])
+    assert !s.drives_changed([drive("D:", .Ready, 100, 50)])
+    assert !s.drives_changed([drive("D:", .Ready, 100, 10)])
+    assert s.drives_changed([drive("E:", .Ready, 100, 10)])
+    assert s.drives_changed([drive("E:", .NotReady, 0, 0)])
+    assert !s.drives_changed([drive("E:", .NotReady, 0, 0)])
+}
+
+test "performance counter names give the disk number" {
+    assert counter_disk_number("0 C: D:") == .Some(0u32)
+    assert counter_disk_number("12") == .Some(12u32)
+    assert counter_disk_number("_Total") is .None
+    assert counter_disk_number("99999999999 X:") is .None
+}
+
+test "serial numbers are hidden again when another disk is opened" {
+    provide { StaticProbe(app_host(), app_sample(1000000000)) } {
+        let s = app_state_new(default_config())
+        app_update(mut s, .OpenDisk { path: .Some("p1") })
+        app_update(mut s, .ShowSerials { on: true })
+        assert s.storage.show_serials
+        app_update(mut s, .OpenDisk { path: .None })
+        assert !s.storage.show_serials
+    }
+}
+
+/// Announces every list call on `calls`.
+layer NoDevices(calls: std.sync.Channel<u32>): wilsoft_storage.StorageDevice {
+    fn list(class: wilsoft_storage.DeviceClass) -> wilsoft_storage.DeviceList fails { wilsoft_storage.DeviceError } {
+        if class == wilsoft_storage.DeviceClass.Disk { assert calls.try_send(1).is_ok() }
+        wilsoft_storage.DeviceList { paths: [], total: 0 }
+    }
+    fn open(path: [u16]) -> u64 fails { wilsoft_storage.DeviceError } {
+        let _ = path
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+    fn query(raw: u64, q: wilsoft_storage.DeviceQuery) -> Vec<u8> fails { wilsoft_storage.DeviceError } {
+        let _ = raw
+        let _ = q
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+    fn close(raw: u64) { let _ = raw }
+    fn volume_names(path: [u16]) -> wilsoft_storage.VolumeNames fails { wilsoft_storage.DeviceError } {
+        let _ = path
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+    fn usb_location(path: [u16]) -> wilsoft_storage.UsbLocation fails { wilsoft_storage.DeviceError } {
+        let _ = path
+        fail wilsoft_storage.DeviceError { win32: 2 }
+    }
+}
+
+layer DeafWatch: wilsoft_storage.DeviceWatch {
+    fn start() fails { wilsoft_storage.DeviceError } { fail wilsoft_storage.DeviceError { win32: 5 } }
+    fn count() -> u64 { 0 }
+    fn stop() {}
+}
+
+@derive(Copy)
+struct WorkerSeen {
+    first: u32
+    passes: u64
+    delivered: bool
+    watching: bool
+}
+
+fn watch_worker(ch: std.sync.Channel<StorageUpdate>, calls: std.sync.Channel<u32>) -> WorkerSeen needs { std.tasks.Tasks } {
+    let ctl = StorageControl.new()
+    let seen = WorkerSeen { first: 0, passes: 0, delivered: false, watching: true }
+    provide { NoDevices(calls), DeafWatch } {
+        scope {
+            let worker = fork { run_storage_worker(ch, ctl) }
+            // A second pass can only begin after the first one was refused by the full queue.
+            for _i in 0..2 { if calls.recv_timeout(5_000_000_000).is_ok() { seen.passes += 1 } }
+            if ch.recv_timeout(5_000_000_000) is .Ok(u) && u.result is .Err(e) { seen.first = e.win32 }
+            if ch.recv_timeout(5_000_000_000) is .Ok(u) {
+                seen.delivered = u.result.is_ok()
+                seen.watching = u.watching
+            }
+            ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+    }
+    seen
+}
+
+test "the device worker retries a picture that did not fit and works without notifications" {
+    let ch: std.sync.Channel<StorageUpdate> = std.sync.Channel.new(1)
+    let calls: std.sync.Channel<u32> = std.sync.Channel.new(0)
+    let filled = ch.try_send(failed(77)).is_ok()
+    let seen = provide { std.tasks.PoolTasks } { watch_worker(ch, calls) }
+    std.sync.Channel.release(move ch)
+    std.sync.Channel.release(move calls)
+    assert filled
+    assert seen.first == 77
+    assert seen.passes == 2
+    assert seen.delivered
+    assert !seen.watching
+}
+
+test "a drive card finds its filesystem and label in the inventory" {
+    let s = StorageState.new()
+    assert drive_note(s, "D:") == ""
+    let u = found(move [])
+    if u.result is .Ok(inv) {
+        let names = wilsoft_storage.VolumeNames { label: "DATA", filesystem: "FAT32", mounts: ["D:\\", "C:\\mnt\\"], read_only: true, fs_error: 0 }
+        let next = inv.clone()
+        next.volumes.push(wilsoft_storage.StorageVolume { path: "v", extents: .Refused { win32: 1 }, names: .Value { value: names } })
+        s.inventory = .Some(next)
+    }
+    assert drive_note(s, "D:") == "FAT32, DATA, read-only"
+    assert drive_note(s, "C:") == ""
+}

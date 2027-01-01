@@ -3,12 +3,17 @@ namespace wilsoft_storage
 const PATH_UNITS: u64 = 512
 const REPLY_BYTES: u64 = 65536
 
-/// The C bridge. Thread-safe: it keeps no state between calls.
+/// The C bridge. Thread-safe: its only state is the device watch, which has its own lock.
 pub shareable extern service StorageNative {
     fn enumerate(kind: u32, @ptr mut paths: [u16], slots: u32, mut count: u32, mut total: u32, mut error: u32) -> i32 = "wst_enumerate"
     fn open(path: [u16], mut error: u32) -> u64 = "wst_open"
     fn close(handle: u64) = "wst_close"
     fn query(handle: u64, op: u32, arg: u32, mut out: [u8], mut got: u32, mut error: u32) -> i32 = "wst_query"
+    fn volume(path: [u16], mut text: [u16], mut flags: u32, mut fs_error: u32, mut error: u32) -> i32 = "wst_volume"
+    fn usb_location(path: [u16], mut hub: [u16], mut port: u32, mut error: u32) -> i32 = "wst_usb_location"
+    fn watch_start(mut error: u32) -> i32 = "wst_watch_start"
+    fn watch_count() -> u64 = "wst_watch_count"
+    fn watch_stop() = "wst_watch_stop"
 }
 
 @derive(Copy, Eq)
@@ -71,6 +76,21 @@ pub struct DeviceList {
     pub total: u32
 }
 
+/// Names of a volume. `fs_error` is the Windows error when the filesystem could not be read.
+pub struct VolumeNames {
+    pub label: str
+    pub filesystem: str
+    pub mounts: Vec<str>
+    pub read_only: bool
+    pub fs_error: u32
+}
+
+/// A hub's device path and a port on it. Port 0 means the device is not behind a USB hub.
+pub struct UsbLocation {
+    pub hub: Vec<u16>
+    pub port: u32
+}
+
 /// An open device. It is linear: the compiler refuses code that forgets to close it.
 pub linear struct DeviceHandle {
     priv raw: u64
@@ -82,6 +102,44 @@ pub shareable service StorageDevice {
     fn open(path: [u16]) -> u64 fails { DeviceError }
     fn query(raw: u64, q: DeviceQuery) -> Vec<u8> fails { DeviceError }
     fn close(raw: u64)
+    fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError }
+    fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError }
+}
+
+/// Counts device arrivals and removals. Compare two counts to learn that something changed.
+pub shareable service DeviceWatch {
+    fn start() fails { DeviceError }
+    fn count() -> u64
+    fn stop()
+}
+
+const LABEL_UNITS: u64 = 64
+const MOUNT_UNITS: u64 = 1024
+const READ_ONLY_VOLUME: u32 = 0x80000
+
+/// Text up to the first NUL. Control and direction-changing characters become `?`: a volume label is
+/// written by whoever formatted the device, and could otherwise disguise what the interface shows.
+pub fn decode_name(units: [u16]) -> str {
+    let kept: Vec<u16> = []
+    for u in units {
+        if u == 0 { break }
+        let bad = u < 32 || (u >= 127 && u < 160) || u == 0x061C || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF
+        kept.push(if bad { 63 } else { u })
+    }
+    std.utf16.utf16_to_utf8_lossy(kept.view_of())
+}
+
+/// A list of NUL-terminated strings that ends with an empty one.
+pub fn decode_name_list(units: [u16]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..units.len() {
+        if units[i] != 0 { continue }
+        if i == from { break }
+        out.push(decode_name(units[from..i]))
+        from = i + 1
+    }
+    out
 }
 
 pub fn open_device(path: [u16]) -> DeviceHandle needs { StorageDevice } fails { DeviceError } {
@@ -137,4 +195,38 @@ pub layer WindowsStorage: StorageDevice needs { StorageNative } {
         out.slice(0, std.num.min(got.to_u64(), REPLY_BYTES))
     }
     fn close(raw: u64) { StorageNative.close(raw) }
+    fn volume_names(path: [u16]) -> VolumeNames fails { DeviceError } {
+        let size = LABEL_UNITS * 2 + MOUNT_UNITS
+        let text: Vec<u16> = Vec.filled(size, 0)
+        let flags: u32 = 0
+        let fs_error: u32 = 0
+        let error: u32 = 0
+        if StorageNative.volume(path, mut text.items.slice_mut(0, size), mut flags, mut fs_error, mut error) == 0 { fail DeviceError { win32: error } }
+        let t = text.view_of()
+        VolumeNames {
+            label: decode_name(t[0..LABEL_UNITS])
+            filesystem: decode_name(t[LABEL_UNITS..LABEL_UNITS * 2])
+            mounts: decode_name_list(t[LABEL_UNITS * 2..size])
+            read_only: flags & READ_ONLY_VOLUME != 0
+            fs_error: fs_error
+        }
+    }
+    fn usb_location(path: [u16]) -> UsbLocation fails { DeviceError } {
+        let hub: Vec<u16> = Vec.filled(PATH_UNITS, 0)
+        let port: u32 = 0
+        let error: u32 = 0
+        if StorageNative.usb_location(path, mut hub.items.slice_mut(0, PATH_UNITS), mut port, mut error) == 0 { fail DeviceError { win32: error } }
+        let end: u64 = 0
+        while end < PATH_UNITS - 1 && hub[end] != 0 { end += 1 }
+        UsbLocation { hub: hub.slice(0, end + 1), port: port }
+    }
+}
+
+pub layer WindowsDeviceWatch: DeviceWatch needs { StorageNative } {
+    fn start() fails { DeviceError } {
+        let error: u32 = 0
+        if StorageNative.watch_start(mut error) == 0 { fail DeviceError { win32: error } }
+    }
+    fn count() -> u64 { StorageNative.watch_count() }
+    fn stop() { StorageNative.watch_stop() }
 }
