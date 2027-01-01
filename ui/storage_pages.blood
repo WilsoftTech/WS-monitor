@@ -82,13 +82,14 @@ pub fn health_summary(s: StorageState, d: wilsoft_storage.PhysicalDisk) -> str {
     if r.log is .Value { value: h } && h.temperature_c is .Some(t) { "$label, $t °C" } else { label }
 }
 
-/// Groups digits so that long counters stay readable: 12 345 678.
+/// Groups digits so that long counters stay readable: 12 345 678. The spaces are no-break ones, so
+/// that a number never wraps onto two lines.
 pub fn counter_label(c: wilsoft_storage.Counter128) -> str {
     let .Some(n) = c.exact() else { return "Too large to show" }
     let digits = "$n"
     let out = ""
     for i in 0..digits.len() {
-        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(" ") }
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push("\u{A0}") }
         out.push(digits[i..i + 1])
     }
     out

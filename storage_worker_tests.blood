@@ -241,7 +241,7 @@ test "health is read again only while the storage page is open" {
 
 test "health text shows gaps and limits honestly" {
     let big = wilsoft_storage.Counter128 { lo: 0, hi: 1 }
-    assert counter_label(wilsoft_storage.Counter128 { lo: 1234567, hi: 0 }) == "1 234 567"
+    assert counter_label(wilsoft_storage.Counter128 { lo: 1234567, hi: 0 }) == "1\u{A0}234\u{A0}567"
     assert counter_label(wilsoft_storage.Counter128 { lo: 123, hi: 0 }) == "123"
     assert counter_label(big) == "Too large to show"
     assert data_moved_label(big) == "Too large to show"
@@ -252,9 +252,9 @@ test "health text shows gaps and limits honestly" {
 
 test "error log rows name the newest entry and a sector only when known" {
     let e = wilsoft_storage.NvmeError { number: 1234, queue: 1, kind: 2, code: 0x81, sector: .Some(56000u64) }
-    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 3 }) == "3 entries, newest is number 1 234, sector 56 000"
+    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 3 }) == "3 entries, newest is number 1\u{A0}234, sector 56\u{A0}000"
     e.sector = .None
-    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 1 }) == "1 entry, newest is number 1 234"
+    assert error_group_label(wilsoft_storage.NvmeErrorGroup { newest: e, count: 1 }) == "1 entry, newest is number 1\u{A0}234"
 }
 
 test "firmware behind a usb enclosure is not presented as the drive's" {
