@@ -47,7 +47,7 @@ pub struct SystemInfo {
 }
 
 /// Native Win32 kernel32/advapi32 imports. No elevated privileges required.
-pub extern service Win32Api {
+pub shareable extern service Win32Api {
     fn get_system_times(mut idle: FileTime, mut kernel: FileTime, mut user: FileTime) -> i32 = "GetSystemTimes"
     fn global_memory_status_ex(mut status: MemoryStatusEx) -> i32 = "GlobalMemoryStatusEx"
     fn get_tick_count_64() -> u64 = "GetTickCount64"
@@ -114,7 +114,7 @@ priv fn zero_system_info() -> SystemInfo {
     }
 }
 
-priv fn decode_zstr_bytes(buf: [u8], max_len: u64) -> str {
+pub fn decode_zstr_bytes(buf: [u8], max_len: u64) -> str {
     let limit = if max_len < buf.len() { max_len } else { buf.len() }
     let end = loop (i: u64 = 0) {
         if i >= limit {

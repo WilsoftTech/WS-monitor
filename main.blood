@@ -1,19 +1,35 @@
 namespace wilsoft_monitor
 
+const USAGE: str = """
+Usage: wilsoft_monitor_cli <mode>
+  --probe       Two live CPU, memory and uptime samples
+  --report      Every collector: cores, memory, drives, network, processes, GPU
+  --bench       Core collection latency over 1000 iterations
+  --collectors  Latency percentiles and handle use for each collector
+  --check       Live checks of every collector on this computer
+  --version     Version information
+The desktop application is wilsoft_monitor.exe.
+"""
+
+/// Console diagnostics. The desktop window is the separate `wilsoft_monitor_gui` program.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    provide { Win32Api, Win32Probe, ui.WindowHost } {
-        let cfg = load_config_from_env()
+    provide { Win32Api, NativeApi, Win32Probe, NativeProbe } {
         let args = std.os.args()
-        if args.len() > 0 && args[0] == "--probe" {
-            return run_cli_probe(cfg, 2)?
+        let mode = if args.len() > 0 { args[0].clone() } else { "" }
+        match mode {
+            "--probe" => run_cli_probe(load_config_from_env(), 2)?
+            "--report" => run_cli_report()?
+            "--bench" => run_latency_bench(load_config_from_env(), 1000)?
+            "--collectors" => run_collector_bench()?
+            "--check" => run_live_checks()?
+            "--version" => {
+                std.sys.Stdio.write_out("Wilsoft System Monitor $APP_VERSION (Blood 0.0.29)\n")?
+                0u8
+            }
+            _ => {
+                std.sys.Stdio.write_out(USAGE)?
+                if mode == "--help" { 0u8 } else { 2u8 }
+            }
         }
-        if args.len() > 0 && args[0] == "--bench" {
-            return run_latency_bench(cfg, 1000)?
-        }
-        if args.len() > 0 && args[0] == "--version" {
-            std.sys.Stdio.write_out("Wilsoft System Monitor 0.1.0 (Blood 0.0.29)\n")?
-            return 0u8
-        }
-        run_desktop_app(cfg)
     }
 }

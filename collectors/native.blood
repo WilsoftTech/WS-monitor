@@ -1,0 +1,375 @@
+namespace wilsoft_monitor
+
+// Typed bindings to collectors/win32_native.c. Struct layouts mirror the C `_Static_assert`s and
+// are checked again from this side in native_tests.blood.
+
+pub const MAX_CORES: u64 = 256
+pub const MAX_DISKS: u64 = 32
+pub const MAX_VOLUMES: u64 = 26
+pub const MAX_NETS: u64 = 64
+pub const MAX_PROCESSES: u64 = 4096
+pub const MAX_GPUS: u64 = 8
+
+priv const IF_OPER_STATUS_UP: u32 = 1
+
+@repr(C)
+@derive(Copy)
+pub struct WsmCpuTopology {
+    pub logical_processors: u32
+    pub physical_cores: u32
+    pub processor_groups: u32
+    pub base_mhz: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WsmCoreRaw {
+    pub group: u32
+    pub index: u32
+    pub valid: u32
+    pub reserved: u32
+    pub idle_100ns: u64
+    pub kernel_100ns: u64
+    pub user_100ns: u64
+    pub time_100ns: u64
+}
+
+@repr(C)
+pub struct WsmDiskRaw {
+    pub name: [u8; 64]
+    pub valid: u32
+    pub reserved: u32
+    pub read_bytes: u64
+    pub write_bytes: u64
+    pub idle_100ns: u64
+    pub time_100ns: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WsmPerfInfo {
+    pub core_count: u32
+    pub disk_count: u32
+    pub disks_ok: u32
+    pub performance_ok: u32
+    pub performance_pct: f64
+}
+
+@repr(C)
+pub struct WsmPerfMemory {
+    pub commit_bytes: u64
+    pub commit_limit_bytes: u64
+    pub commit_peak_bytes: u64
+    pub cache_bytes: u64
+    pub kernel_paged_bytes: u64
+    pub kernel_nonpaged_bytes: u64
+    pub pagefile_total_bytes: u64
+    pub pagefile_used_bytes: u64
+    pub pagefile_ok: u32
+    pub handle_count: u32
+    pub process_count: u32
+    pub thread_count: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WsmVolumeRaw {
+    pub letter: u32
+    pub drive_type: u32
+    pub state: u32
+    pub reserved: u32
+    pub total_bytes: u64
+    pub free_bytes: u64
+    pub available_bytes: u64
+}
+
+@repr(C)
+pub struct WsmNetRaw {
+    pub name: [u8; 128]
+    pub luid: u64
+    pub if_type: u32
+    pub oper_status: u32
+    pub hardware: u32
+    pub reserved: u32
+    pub rx_link_bps: u64
+    pub tx_link_bps: u64
+    pub rx_bytes: u64
+    pub tx_bytes: u64
+}
+
+@repr(C)
+pub struct WsmProcessRaw {
+    pub pid: u32
+    pub threads: u32
+    pub times_ok: u32
+    pub mem_ok: u32
+    pub created_100ns: u64
+    pub cpu_100ns: u64
+    pub working_set_bytes: u64
+    pub private_bytes: u64
+    pub name: [u8; 128]
+}
+
+@repr(C)
+pub struct WsmGpuRaw {
+    pub name: [u8; 128]
+    pub vendor_id: u32
+    pub device_id: u32
+    pub budget_ok: u32
+    pub reserved: u32
+    pub dedicated_video_bytes: u64
+    pub shared_system_bytes: u64
+    pub self_usage_bytes: u64
+    pub self_budget_bytes: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct WsmSelf {
+    pub working_set_bytes: u64
+    pub peak_working_set_bytes: u64
+    pub private_bytes: u64
+    pub handle_count: u32
+    pub reserved: u32
+}
+
+/// Thread-safe: PDH state is guarded by a lock in C, and every other call is stateless.
+pub shareable extern service NativeApi {
+    fn cpu_topology(mut out: WsmCpuTopology) -> i32 = "wsm_cpu_topology"
+    fn perf_collect(mut cores: [WsmCoreRaw], mut disks: [WsmDiskRaw], mut info: WsmPerfInfo) -> i32 = "wsm_perf_collect"
+    fn pdh_close() = "wsm_pdh_close"
+    fn perf_memory(mut out: WsmPerfMemory) -> i32 = "wsm_perf_memory"
+    fn volumes(mut out: [WsmVolumeRaw], mut count: u32) -> i32 = "wsm_volumes"
+    fn net_ifaces(mut out: [WsmNetRaw], mut count: u32) -> i32 = "wsm_net_ifaces"
+    fn processes(mut out: [WsmProcessRaw], mut count: u32, mut total: u32) -> i32 = "wsm_processes"
+    fn gpus(mut out: [WsmGpuRaw], mut count: u32) -> i32 = "wsm_gpus"
+    fn self_metrics(mut out: WsmSelf) -> i32 = "wsm_self"
+}
+
+/// Extended collectors, split by cost so the sampler can run each at its own interval.
+pub shareable service TelemetryProbe {
+    fn read_fast() -> FastSample
+    fn read_processes() -> ProcessSample
+    fn read_volumes() -> VolumeSample
+    fn read_static() -> StaticSample
+    fn close()
+}
+
+priv fn elapsed_since(start_ns: u64) -> u64 {
+    let now = std.perf.now_ns()
+    if now > start_ns { now - start_ns } else { 0 }
+}
+
+pub fn drive_kind_from_win32(code: u32) -> DriveKind {
+    match code {
+        2 => .Removable
+        3 => .Fixed
+        4 => .Network
+        5 => .Optical
+        6 => .RamDisk
+        _ => .Unknown
+    }
+}
+
+pub fn native_read_fast() -> FastSample needs { Win32Api, NativeApi } {
+    let start = std.perf.now_ns()
+    let base = win32_read_raw_sample()
+
+    let core_zero = WsmCoreRaw { group: 0, index: 0, valid: 0, reserved: 0, idle_100ns: 0, kernel_100ns: 0, user_100ns: 0, time_100ns: 0 }
+    let disk_zero = WsmDiskRaw { name: [0u8; 64], valid: 0, reserved: 0, read_bytes: 0, write_bytes: 0, idle_100ns: 0, time_100ns: 0 }
+    let raw_cores: Vec<WsmCoreRaw> = Vec.filled(MAX_CORES, core_zero)
+    let raw_disks: Vec<WsmDiskRaw> = Vec.filled(MAX_DISKS, disk_zero)
+    let info = WsmPerfInfo { core_count: 0, disk_count: 0, disks_ok: 0, performance_ok: 0, performance_pct: 0.0 }
+    let perf_ok = NativeApi.perf_collect(mut raw_cores.items.slice_mut(0, MAX_CORES), mut raw_disks.items.slice_mut(0, MAX_DISKS), mut info) != 0
+
+    let cores: Vec<CoreCounters> = []
+    for i in 0..std.num.min(info.core_count.to_u64(), MAX_CORES) {
+        let c = raw_cores[i]
+        cores.push(CoreCounters {
+            group: c.group
+            index: c.index
+            valid: c.valid != 0
+            idle_100ns: c.idle_100ns
+            kernel_100ns: c.kernel_100ns
+            user_100ns: c.user_100ns
+            time_100ns: c.time_100ns
+        })
+    }
+    let disks: Vec<DiskCounters> = []
+    for i in 0..std.num.min(info.disk_count.to_u64(), MAX_DISKS) {
+        let d = raw_disks[i]
+        disks.push(DiskCounters {
+            name: decode_zstr_bytes(d.name, 64)
+            valid: d.valid != 0
+            read_bytes: d.read_bytes
+            write_bytes: d.write_bytes
+            idle_100ns: d.idle_100ns
+            time_100ns: d.time_100ns
+        })
+    }
+
+    let m = WsmPerfMemory {
+        commit_bytes: 0, commit_limit_bytes: 0, commit_peak_bytes: 0, cache_bytes: 0
+        kernel_paged_bytes: 0, kernel_nonpaged_bytes: 0, pagefile_total_bytes: 0, pagefile_used_bytes: 0
+        pagefile_ok: 0, handle_count: 0, process_count: 0, thread_count: 0
+    }
+    let commit: Metric<CommitMemory> = if NativeApi.perf_memory(mut m) != 0 {
+        .Available {
+            value: CommitMemory {
+                commit_bytes: m.commit_bytes
+                commit_limit_bytes: m.commit_limit_bytes
+                commit_peak_bytes: m.commit_peak_bytes
+                cache_bytes: m.cache_bytes
+                kernel_paged_bytes: m.kernel_paged_bytes
+                kernel_nonpaged_bytes: m.kernel_nonpaged_bytes
+                pagefile_total_bytes: m.pagefile_total_bytes
+                pagefile_used_bytes: m.pagefile_used_bytes
+                pagefile_ok: m.pagefile_ok != 0
+                handle_count: m.handle_count
+                process_count: m.process_count
+                thread_count: m.thread_count
+            }
+        }
+    } else {
+        .Unavailable { reason: .ApiError }
+    }
+
+    let net_zero = WsmNetRaw { name: [0u8; 128], luid: 0, if_type: 0, oper_status: 0, hardware: 0, reserved: 0, rx_link_bps: 0, tx_link_bps: 0, rx_bytes: 0, tx_bytes: 0 }
+    let raw_nets: Vec<WsmNetRaw> = Vec.filled(MAX_NETS, net_zero)
+    let net_count: u32 = 0
+    let nets_ok = NativeApi.net_ifaces(mut raw_nets.items.slice_mut(0, MAX_NETS), mut net_count) != 0
+    let nets: Vec<NetCounters> = []
+    for i in 0..std.num.min(net_count.to_u64(), MAX_NETS) {
+        let n = raw_nets[i]
+        nets.push(NetCounters {
+            name: sanitize_label(decode_zstr_bytes(n.name, 128), "(unnamed)")
+            luid: n.luid
+            if_type: n.if_type
+            up: n.oper_status == IF_OPER_STATUS_UP
+            hardware: n.hardware != 0
+            rx_link_bps: n.rx_link_bps
+            tx_link_bps: n.tx_link_bps
+            rx_bytes: n.rx_bytes
+            tx_bytes: n.tx_bytes
+        })
+    }
+
+    FastSample {
+        base: base
+        timestamp_ns: std.perf.now_ns()
+        latency_ns: elapsed_since(start)
+        perf_ok: perf_ok
+        cores: cores
+        disks_ok: info.disks_ok != 0
+        disks: disks
+        performance_pct: if info.performance_ok != 0 { .Available { value: info.performance_pct } } else { .Unavailable { reason: .MissingData } }
+        commit: commit
+        nets_ok: nets_ok
+        nets: nets
+    }
+}
+
+pub fn native_read_processes() -> ProcessSample needs { NativeApi } {
+    let start = std.perf.now_ns()
+    let zero = WsmProcessRaw { pid: 0, threads: 0, times_ok: 0, mem_ok: 0, created_100ns: 0, cpu_100ns: 0, working_set_bytes: 0, private_bytes: 0, name: [0u8; 128] }
+    let raw: Vec<WsmProcessRaw> = Vec.filled(MAX_PROCESSES, zero)
+    let count: u32 = 0
+    let total: u32 = 0
+    let ok = NativeApi.processes(mut raw.items.slice_mut(0, MAX_PROCESSES), mut count, mut total) != 0
+    let out: Vec<ProcessRaw> = Vec.with_capacity(count.to_u64())
+    for i in 0..std.num.min(count.to_u64(), MAX_PROCESSES) {
+        out.push(ProcessRaw {
+            pid: raw[i].pid
+            name: decode_zstr_bytes(raw[i].name, 128)
+            threads: raw[i].threads
+            times_ok: raw[i].times_ok != 0
+            mem_ok: raw[i].mem_ok != 0
+            created_100ns: raw[i].created_100ns
+            cpu_100ns: raw[i].cpu_100ns
+            working_set_bytes: raw[i].working_set_bytes
+            private_bytes: raw[i].private_bytes
+        })
+    }
+    ProcessSample { timestamp_ns: std.perf.now_ns(), latency_ns: elapsed_since(start), ok: ok, total: total, processes: out }
+}
+
+pub fn native_read_volumes() -> VolumeSample needs { NativeApi } {
+    let start = std.perf.now_ns()
+    let zero = WsmVolumeRaw { letter: 0, drive_type: 0, state: 0, reserved: 0, total_bytes: 0, free_bytes: 0, available_bytes: 0 }
+    let raw: Vec<WsmVolumeRaw> = Vec.filled(MAX_VOLUMES, zero)
+    let count: u32 = 0
+    let ok = NativeApi.volumes(mut raw.items.slice_mut(0, MAX_VOLUMES), mut count) != 0
+    let out: Vec<VolumeRaw> = []
+    for i in 0..std.num.min(count.to_u64(), MAX_VOLUMES) {
+        let v = raw[i]
+        let root = ""
+        root.push_byte(v.letter.to_u8() & 127)
+        root.push(":")
+        out.push(VolumeRaw {
+            root: root
+            kind: drive_kind_from_win32(v.drive_type)
+            state: if v.state == 1 { .Ready } else if v.state == 2 { .NotPolled } else { .NotReady }
+            total_bytes: v.total_bytes
+            free_bytes: v.free_bytes
+            available_bytes: v.available_bytes
+        })
+    }
+    VolumeSample { timestamp_ns: std.perf.now_ns(), latency_ns: elapsed_since(start), ok: ok, volumes: out }
+}
+
+pub fn native_read_static() -> StaticSample needs { Win32Api, NativeApi } {
+    let start = std.perf.now_ns()
+    let t = WsmCpuTopology { logical_processors: 0, physical_cores: 0, processor_groups: 0, base_mhz: 0 }
+    let topology: Metric<CpuTopology> = if NativeApi.cpu_topology(mut t) != 0 {
+        .Available {
+            value: CpuTopology {
+                logical_processors: t.logical_processors
+                physical_cores: t.physical_cores
+                processor_groups: t.processor_groups
+                base_mhz: t.base_mhz
+            }
+        }
+    } else {
+        .Unavailable { reason: .ApiError }
+    }
+    let zero = WsmGpuRaw { name: [0u8; 128], vendor_id: 0, device_id: 0, budget_ok: 0, reserved: 0, dedicated_video_bytes: 0, shared_system_bytes: 0, self_usage_bytes: 0, self_budget_bytes: 0 }
+    let raw: Vec<WsmGpuRaw> = Vec.filled(MAX_GPUS, zero)
+    let count: u32 = 0
+    let gpus_ok = NativeApi.gpus(mut raw.items.slice_mut(0, MAX_GPUS), mut count) != 0
+    let gpus: Vec<GpuInfo> = []
+    for i in 0..std.num.min(count.to_u64(), MAX_GPUS) {
+        let g = raw[i]
+        let none: Metric<u64> = .Unavailable { reason: .MissingData }
+        gpus.push(GpuInfo {
+            name: sanitize_label(decode_zstr_bytes(g.name, 128), "(unnamed)")
+            vendor_id: g.vendor_id
+            device_id: g.device_id
+            dedicated_video_bytes: g.dedicated_video_bytes
+            shared_system_bytes: g.shared_system_bytes
+            self_usage_bytes: if g.budget_ok != 0 { .Available { value: g.self_usage_bytes } } else { none }
+            self_budget_bytes: if g.budget_ok != 0 { .Available { value: g.self_budget_bytes } } else { none }
+        })
+    }
+    StaticSample {
+        host: win32_read_host_info()
+        topology: topology
+        gpus_ok: gpus_ok
+        gpus: gpus
+        timestamp_ns: std.perf.now_ns()
+        latency_ns: elapsed_since(start)
+    }
+}
+
+/// This process's own memory and handle use, or `.None` if Windows refuses.
+pub fn native_self_metrics() -> Option<WsmSelf> needs { NativeApi } {
+    let s = WsmSelf { working_set_bytes: 0, peak_working_set_bytes: 0, private_bytes: 0, handle_count: 0, reserved: 0 }
+    if NativeApi.self_metrics(mut s) != 0 { .Some(s) } else { .None }
+}
+
+pub layer NativeProbe: TelemetryProbe needs { Win32Api, NativeApi } {
+    fn read_fast() -> FastSample { native_read_fast() }
+    fn read_processes() -> ProcessSample { native_read_processes() }
+    fn read_volumes() -> VolumeSample { native_read_volumes() }
+    fn read_static() -> StaticSample { native_read_static() }
+    fn close() { NativeApi.pdh_close() }
+}

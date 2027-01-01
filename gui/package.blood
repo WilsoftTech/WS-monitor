@@ -1,0 +1,21 @@
+// The desktop program. It is its own package because the Windows subsystem is a per-manifest
+// linker flag: WINDOWS here keeps Explorer from opening a console beside the window.
+Package {
+    name: "wilsoft_monitor_gui"
+    version: "0.2.0"
+    entry: "wilsoft_monitor_gui.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: []
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows {
+        product: "Wilsoft System Monitor"
+        description: "Wilsoft System Monitor"
+        company: "Wilsoft Labs"
+    }
+    deps: [
+        Dep { name: "wilsoft_monitor", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

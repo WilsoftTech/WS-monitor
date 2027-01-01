@@ -1,0 +1,59 @@
+namespace wilsoft_monitor
+
+/// Nearest-rank percentile of sorted values.
+pub fn percentile(sorted: Vec<u64>, pct: u64) -> u64 {
+    if sorted.len() == 0 { return 0 }
+    let rank = (sorted.len() * pct + 99) / 100
+    sorted[std.num.clamp(rank, 1, sorted.len()) - 1]
+}
+
+priv fn summary(name: str, move samples: Vec<u64>) -> str {
+    samples.sort()
+    let us: fn(u64) -> str = { ns => std.text.fmt_f64_fixed(ns.to_f64() / 1000.0, 1) }
+    "$name  n=${samples.len()}  p50=${us(percentile(samples, 50))}  p95=${us(percentile(samples, 95))}  p99=${us(percentile(samples, 99))}  max=${us(percentile(samples, 100))} us"
+}
+
+priv fn self_line(label: str) -> str needs { NativeApi } {
+    match native_self_metrics() {
+        .Some(m) => "$label  working set ${format_bytes_iec(m.working_set_bytes)}  private ${format_bytes_iec(m.private_bytes)}  handles ${m.handle_count}"
+        .None => "$label  unavailable"
+    }
+}
+
+/// Measures each collector on its own, then shows that repeated use leaks no handles.
+pub fn run_collector_bench() -> u8 needs { TelemetryProbe, NativeApi, std.sys.Stdio } fails { std.sys.IoError } {
+    let t0 = std.perf.now_ns()
+    let _ = TelemetryProbe.read_fast()
+    let cold_fast = std.perf.now_ns() - t0
+    let cold_static = TelemetryProbe.read_static().latency_ns
+    let _ = TelemetryProbe.read_processes()
+    let _ = TelemetryProbe.read_volumes()
+    let before = self_line("Before")
+
+    let fast: Vec<u64> = []
+    let procs: Vec<u64> = []
+    let vols: Vec<u64> = []
+    let fixed: Vec<u64> = []
+    for i in 0..500u64 {
+        fast.push(TelemetryProbe.read_fast().latency_ns)
+        vols.push(TelemetryProbe.read_volumes().latency_ns)
+        if i < 200 { procs.push(TelemetryProbe.read_processes().latency_ns) }
+        if i < 20 { fixed.push(TelemetryProbe.read_static().latency_ns) }
+    }
+    let after = self_line("After")
+    TelemetryProbe.close()
+    let lines: Vec<str> = [
+        "Wilsoft System Monitor — Collector Benchmark",
+        "First fast sample (loads PDH): ${cold_fast / 1000} us",
+        "First static sample (loads DXGI): ${cold_static / 1000} us",
+        summary("fast (CPU, memory, disk, network)", move fast),
+        summary("processes", move procs),
+        summary("volumes", move vols),
+        summary("static (topology, host, GPU)", move fixed),
+        before,
+        after,
+        ""
+    ]
+    std.sys.Stdio.write_out(std.text.join(lines, "\n"))?
+    0u8
+}

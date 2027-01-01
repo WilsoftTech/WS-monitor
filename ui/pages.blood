@@ -1,0 +1,421 @@
+namespace wilsoft_monitor
+
+// One function per page. Pages only read state: no operating system calls happen while drawing.
+
+priv fn cpu_gauge(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let detail = match s.snapshot.cpu_utilization {
+        Metric.Available { value } => "User ${format_percent(value.user_pct)}   Kernel ${format_percent(value.kernel_pct)}   Idle ${format_percent(value.idle_pct)}"
+        Metric.Unavailable { .. } => ""
+    }
+    gauge_card(p, mut v, "cpu_card", "CPU UTILIZATION", cpu_total(s.snapshot.cpu_utilization), detail, health_color(p, s.snapshot.cpu_health))
+}
+
+priv fn mem_gauge(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let detail = match s.snapshot.memory {
+        Metric.Available { value } => "Used ${format_bytes_iec(value.used_bytes)} of ${format_bytes_iec(value.total_bytes)}   Available ${format_bytes_iec(value.available_bytes)}"
+        Metric.Unavailable { .. } => ""
+    }
+    let color = if s.snapshot.memory_health == HealthLevel.Nominal { p.accent_soft } else { health_color(p, s.snapshot.memory_health) }
+    gauge_card(p, mut v, "mem_card", "PHYSICAL MEMORY", memory_used(s.snapshot.memory), detail, color)
+}
+
+pub fn draw_overview(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    let ms = s.config.refresh_interval_ms
+    if !s.snapshot.warning_message.is_empty() {
+        let box = v.style(style_raised(p, p.warning, 14.0, 10.0))
+        let txt = v.style(style_text(12.0, ui.FACE_MEDIUM, p.warning))
+        v.row("warning", ui.Box { style: box, w: .Fill, h: .Hug }) { mut v => v.text("text", s.snapshot.warning_message, txt) }
+    }
+    card_grid(mut v, "gauges", l) { mut v =>
+        cpu_gauge(s, p, mut v)
+        mem_gauge(s, p, mut v)
+    }
+    if s.profile != ProfileMode.NoCharts {
+        card_grid(mut v, "charts", l) { mut v =>
+            percent_chart(p, mut v, "cpu_chart", "CPU HISTORY", t.cpu_series, p.accent_soft, l.card_width, ms)
+            percent_chart(p, mut v, "mem_chart", "MEMORY HISTORY", t.mem_series, p.accent_soft, l.card_width, ms)
+            rate_chart(p, mut v, "net_chart", "NETWORK", t.down_series, "Down", t.up_series, "Up", l.card_width, ms)
+            rate_chart(p, mut v, "disk_chart", "DISK", t.read_series, "Read", t.write_series, "Write", l.card_width, ms)
+        }
+        card_grid(mut v, "tops", l) { mut v =>
+            top_processes(p, mut v, "top_cpu", "TOP PROCESSES BY CPU", s.top_cpu, t, .Cpu, l)
+            top_processes(p, mut v, "top_mem", "TOP PROCESSES BY MEMORY", s.top_memory, t, .WorkingSet, l)
+        }
+    }
+    card_grid(mut v, "status", l) { mut v =>
+        let (uptime, detail) = match s.snapshot.uptime_seconds {
+            Metric.Available { value } => (format_uptime(value), "Since the last Windows boot")
+            Metric.Unavailable { reason } => ("--", unavailable_reason_label(reason))
+        }
+        card(p, mut v, "uptime", "SYSTEM UPTIME") { mut v =>
+            let big = v.style(style_mono(26.0, p.text))
+            v.text("value", uptime, big)
+            note(p, mut v, "detail", detail)
+        }
+        collectors_card(s, p, mut v)
+    }
+}
+
+priv fn top_processes(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, rows: Vec<u64>, t: Telemetry, by: ProcessSort, l: PageLayout) {
+    let name_w = l.card_width - CARD_PAD * 2.0 - 110.0
+    card(p, mut v, key, title) { mut v =>
+        if rows.len() == 0 { collector_empty(p, mut v, t.process_health, "processes") }
+        let name_st = v.style(style_text(12.5, ui.FACE_MEDIUM, p.text))
+        let val_st = v.style(style_mono(12.5, p.text))
+        for i in 0..rows.len() {
+            if rows[i] >= t.processes.len() { continue }
+            let r = t.processes[rows[i]]
+            let name = fit_text(mut v, r.name, font_ui(12.5, ui.FACE_MEDIUM), name_w)
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("name", name, name_st)
+                v.text("value", if by == ProcessSort.Cpu { metric_cell(r.cpu_pct, format_percent) } else { bytes_cell(r.working_set) }, val_st)
+            }
+        }
+    }
+}
+
+priv fn collectors_card(s: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    let fast = t.interval_ns
+    let slow = s.settings.process_refresh_ms * NS_PER_MS
+    card(p, mut v, "collectors", "COLLECTORS") { mut v =>
+        collector_row(p, mut v, "perf", "CPU and disk", t.perf_health, t.perf_health.state(s.now_ns, fast))
+        collector_row(p, mut v, "net", "Network", t.net_health, t.net_health.state(s.now_ns, fast))
+        collector_row(p, mut v, "proc", "Processes", t.process_health, t.process_health.state(s.now_ns, slow))
+        collector_row(p, mut v, "vol", "Volumes", t.volume_health, t.volume_health.state(s.now_ns, VOLUME_REFRESH_MS * NS_PER_MS))
+    }
+}
+
+priv fn collector_row(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, h: CollectorHealth, state: CollectorState) {
+    let name = v.style(style_text(12.5, ui.FACE_MEDIUM, p.text))
+    let word = v.style(style_mono(12.0, collector_color(p, state)))
+    let info = v.style(style_mono(12.0, p.muted))
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .SpaceBetween }) { mut v =>
+        v.text("name", label, name)
+        v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+            if h.failures > 0 { v.text("failures", "${h.failures} failed", info) }
+            v.text("latency", "${std.text.fmt_f64_fixed(h.last_latency_us.to_f64() / 1000.0, 1)} ms", info)
+            v.text("state", collector_state_label(state), word)
+        }
+    }
+}
+
+pub fn draw_cpu_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    card_grid(mut v, "top", l) { mut v =>
+        cpu_gauge(s, p, mut v)
+        card(p, mut v, "topology", "PROCESSOR") { mut v =>
+            let model = v.style(style_text(13.0, ui.FACE_MEDIUM, p.text))
+            v.text("model", s.snapshot.host.cpu_model, model)
+            match t.topology {
+                Metric.Available { value } => {
+                    let cores = if value.physical_cores == 0 { "Unavailable" } else { "${value.physical_cores}" }
+                    note(p, mut v, "cores", "$cores physical cores   ${value.logical_processors} logical processors${if value.processor_groups > 1 { "   ${value.processor_groups} processor groups" } else { "" }}")
+                    note(p, mut v, "base", if value.base_mhz == 0 { "Base clock unavailable" } else { "Base clock ${value.base_mhz} MHz" })
+                }
+                Metric.Unavailable { reason } => note(p, mut v, "none", unavailable_reason_label(reason))
+            }
+            note(p, mut v, "clock", "Average effective clock: ${metric_text(t.effective_mhz, format_mhz)}")
+        }
+    }
+    percent_chart(p, mut v, "history", "CPU HISTORY", t.cpu_series, p.accent_soft, l.width, s.config.refresh_interval_ms)
+    card(p, mut v, "cores", "LOGICAL PROCESSORS") { mut v =>
+        if t.cores.len() == 0 { collector_empty(p, mut v, t.perf_health, "processors") }
+        let track: ui.GridTrack = .Fr { n: 1.0 }
+        let cols: [ui.GridTrack; 2] = [track, track]
+        let lbl = v.style(style_mono(12.0, p.muted))
+        let val = v.style(style_mono(12.0, p.text))
+        v.grid("grid", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, cols) { mut v =>
+            for i in 0..t.cores.len() {
+                let c = t.cores[i]
+                let usage = cpu_total(c.usage)
+                let level = classify_utilization(usage, s.config.cpu_warn_pct, s.config.cpu_crit_pct)
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                        v.text("name", if c.group == 0 { "CPU ${c.index}" } else { "CPU ${c.group}:${c.index}" }, lbl)
+                        v.text("value", metric_cell(usage, format_percent), val)
+                    }
+                    progress_bar(p, mut v, "bar", (metric_option(usage) ?? 0.0) / 100.0, health_color(p, level))
+                }
+            }
+        }
+    }
+}
+
+pub fn format_mhz(mhz: f64) -> str {
+    "${std.text.fmt_f64_fixed(mhz / 1000.0, 2)} GHz"
+}
+
+pub fn draw_memory_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    let commit_pct: Metric<f64> = match t.commit {
+        Metric.Available { value } => ratio_percent(value.commit_bytes, value.commit_limit_bytes)
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+    }
+    let commit_detail = match t.commit {
+        Metric.Available { value } => "${format_bytes_iec(value.commit_bytes)} committed of ${format_bytes_iec(value.commit_limit_bytes)} limit"
+        Metric.Unavailable { .. } => ""
+    }
+    card_grid(mut v, "top", l) { mut v =>
+        mem_gauge(s, p, mut v)
+        let level = classify_utilization(commit_pct, s.config.mem_warn_pct, s.config.mem_crit_pct)
+        gauge_card(p, mut v, "commit", "COMMIT CHARGE", commit_pct, commit_detail, if level == HealthLevel.Nominal { p.accent_soft } else { health_color(p, level) })
+    }
+    percent_chart(p, mut v, "history", "PHYSICAL MEMORY HISTORY", t.mem_series, p.accent_soft, l.width, s.config.refresh_interval_ms)
+    card(p, mut v, "detail", "DETAILS") { mut v =>
+        match t.commit {
+            Metric.Available { value: m } => {
+                kv_row(p, mut v, "peak", "Peak commit since boot", format_bytes_iec(m.commit_peak_bytes))
+                kv_row(p, mut v, "cache", "System cache", format_bytes_iec(m.cache_bytes))
+                kv_row(p, mut v, "paged", "Kernel paged pool", format_bytes_iec(m.kernel_paged_bytes))
+                kv_row(p, mut v, "nonpaged", "Kernel non-paged pool", format_bytes_iec(m.kernel_nonpaged_bytes))
+                kv_row(p, mut v, "pagefile", "Page file in use", if m.pagefile_ok { "${format_bytes_iec(m.pagefile_used_bytes)} of ${format_bytes_iec(m.pagefile_total_bytes)}" } else { "Unavailable" })
+                kv_row(p, mut v, "objects", "Processes, threads, handles", "${m.process_count}, ${m.thread_count}, ${m.handle_count}")
+            }
+            Metric.Unavailable { .. } => collector_empty(p, mut v, t.perf_health, "memory details")
+        }
+        note(p, mut v, "define", "Physical memory is installed RAM. Commit charge is memory Windows has promised to programs, backed by RAM or the page file, so its limit can exceed installed RAM.")
+    }
+}
+
+pub fn draw_storage_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    rate_chart(p, mut v, "history", "DISK THROUGHPUT", t.read_series, "Read", t.write_series, "Write", l.width, s.config.refresh_interval_ms)
+    card_grid(mut v, "volumes", l) { mut v =>
+        for i in 0..t.volumes.len() {
+            let vol = t.volumes[i]
+            let usage = volume_usage(vol)
+            let pct: Metric<f64> = match usage {
+                Metric.Available { value } => .Available { value: value.used_pct }
+                Metric.Unavailable { reason } => .Unavailable { reason: reason }
+            }
+            let detail = match usage {
+                Metric.Available { value } => "Used ${format_bytes_iec(value.used_bytes)} of ${format_bytes_iec(value.total_bytes)}   Free to you ${format_bytes_iec(vol.available_bytes)}"
+                Metric.Unavailable { .. } => ""
+            }
+            let level = classify_utilization(pct, s.config.mem_warn_pct, s.config.mem_crit_pct)
+            gauge_card(p, mut v, "vol_${vol.root}", "${vol.root}  ${drive_kind_label(vol.kind)}", pct, detail, if level == HealthLevel.Nominal { p.accent_soft } else { health_color(p, level) })
+        }
+    }
+    if t.volumes.len() == 0 { collector_empty(p, mut v, t.volume_health, "drives") }
+    card(p, mut v, "disks", "PHYSICAL DISKS") { mut v =>
+        if t.disks.len() == 0 { collector_empty(p, mut v, t.perf_health, "disks") }
+        for i in 0..t.disks.len() {
+            let d = t.disks[i]
+            kv_row(p, mut v, "disk_${d.name}", "Disk ${d.name}", "Read ${metric_cell(d.read_bps, format_rate)}   Write ${metric_cell(d.write_bps, format_rate)}   Active ${metric_cell(d.active_pct, format_percent)}")
+        }
+        note(p, mut v, "define", "Active is the share of time the disk was busy. Network drives are listed but not polled, because an unreachable share can stall for many seconds.")
+    }
+}
+
+pub fn draw_network_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    rate_chart(p, mut v, "history", "NETWORK THROUGHPUT", t.down_series, "Down", t.up_series, "Up", l.width, s.config.refresh_interval_ms)
+    let shown: u64 = 0
+    for i in 0..t.nets.len() {
+        let n = t.nets[i]
+        // Idle virtual adapters (Wi-Fi Direct and similar) are noise until they carry traffic.
+        if !n.hardware && n.rx_bytes == 0 && n.tx_bytes == 0 { continue }
+        shown += 1
+        card(p, mut v, "net_$i", n.name) { mut v =>
+            v.row("chips", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                status_chip(p, mut v, "state", if n.up { "Connected" } else { "Disconnected" }, if n.up { p.success } else { p.muted })
+                note(p, mut v, "type", "${interface_type_label(n.if_type)}${if n.hardware { "" } else { " (virtual)" }}")
+            }
+            kv_row(p, mut v, "rate", "Throughput", "Down ${metric_cell(n.down_bps, format_rate)}   Up ${metric_cell(n.up_bps, format_rate)}")
+            kv_row(p, mut v, "total", "Total since link reset", "Received ${format_bytes_iec(n.rx_bytes)}   Sent ${format_bytes_iec(n.tx_bytes)}")
+            if n.up { kv_row(p, mut v, "link", "Link speed", "${format_link_speed(n.rx_link_bps)} down   ${format_link_speed(n.tx_link_bps)} up") }
+        }
+    }
+    if shown == 0 { collector_empty(p, mut v, t.net_health, "network adapters") }
+    note(p, mut v, "define", "Totals in the chart count physical adapters only, because virtual and VPN traffic also passes through one of them.")
+}
+
+pub const PROCESS_PAGE_ROWS: u64 = 50
+
+pub fn draw_process_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    let wide = l.width >= 620.0
+    let rows = s.process_rows
+    let pages = std.num.max((rows.len() + PROCESS_PAGE_ROWS - 1) / PROCESS_PAGE_ROWS, 1)
+    let page = std.num.min(s.process_page, pages - 1)
+    // No text colour here: that lets the field draw its placeholder dimmer than typed text.
+    let field_st = v.style(ui.Style { font: font_ui(13.0, ui.FACE_REGULAR), caret_ink: .Some(p.text) }.with_bg(p.elevated).with_border(1.0, p.border).with_radius(RADIUS_CONTROL).with_pad_xy(12.0, 6.0))
+    v.field("search", "Search by name or PID", s.search, ui.FieldSpec { style: field_st }) { move text => AppMsg.Search { text: text } }
+    card(p, mut v, "table", "${rows.len()} OF ${t.process_total} PROCESSES") { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            sort_cell(s, p, mut v, "Name", "Sort by name", .Name)
+            sort_cell(s, p, mut v, "PID", "Sort by process ID", .Pid)
+            sort_cell(s, p, mut v, "CPU", "Share of all logical processors", .Cpu)
+            sort_cell(s, p, mut v, "Memory", "Working set: physical memory in use, including shared pages", .WorkingSet)
+            if wide { sort_cell(s, p, mut v, "Private", "Memory committed to this process alone", .Private) }
+        }
+        if rows.len() == 0 {
+            if t.processes.len() == 0 {
+                collector_empty(p, mut v, t.process_health, "processes")
+            } else {
+                empty_state(p, mut v, "nomatch", "No matching processes", "Try a shorter name or an exact PID.")
+            }
+        }
+        let name_w = l.width - CARD_PAD * 2.0 - 2.0 - (if wide { 4.0 } else { 3.0 }) * 100.0 - 8.0
+        let name_st = v.style(style_text(12.5, ui.FACE_MEDIUM, p.text))
+        let val_st = v.style(style_mono(12.0, p.text))
+        let dim_st = v.style(style_mono(12.0, p.muted))
+        let from = page * PROCESS_PAGE_ROWS
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            for i in from..std.num.min(from + PROCESS_PAGE_ROWS, rows.len()) {
+                if rows[i] >= t.processes.len() { continue }
+                let r = t.processes[rows[i]]
+                let name = fit_text(mut v, r.name, font_ui(12.5, ui.FACE_MEDIUM), name_w)
+                v.row_ix(r.pid.to_u64(), ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(0.0, 4.0), align: .Center }) { mut v =>
+                    v.row("name_col", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("name", name, name_st) }
+                    cell(mut v, "pid", "${r.pid}", dim_st)
+                    cell(mut v, "cpu", metric_cell(r.cpu_pct, format_percent), val_st)
+                    cell(mut v, "ws", bytes_cell(r.working_set), val_st)
+                    if wide { cell(mut v, "private", bytes_cell(r.private_bytes), val_st) }
+                }
+            }
+        }
+        if pages > 1 {
+            v.row("pager", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                action_button(p, mut v, "prev", "Previous", "Previous page", page > 0, .ProcessPage { page: if page > 0 { page - 1 } else { 0 } })
+                note(p, mut v, "where", "Page ${page + 1} of $pages")
+                action_button(p, mut v, "next", "Next", "Next page", page + 1 < pages, .ProcessPage { page: page + 1 })
+            }
+        }
+        note(p, mut v, "define", "A dash means Windows denied access without administrator rights, or the process is too new to measure. This view is read-only.")
+    }
+}
+
+priv fn cell(mut v: ui.View<AppMsg>, key: str, text: str, st: ui.StyleId) {
+    v.row(key, ui.Box { w: .Fixed { pt: 92.0 }, h: .Hug, justify: .End }) { mut v => v.text("t", text, st) }
+}
+
+/// Column header. The whole cell is the click target, not just its text.
+priv fn sort_cell(s: AppState, p: Palette, mut v: ui.View<AppMsg>, label: str, hint: str, by: ProcessSort) {
+    let active = s.sort == by
+    let arrow = if !active { "" } else if s.sort_descending { " ↓" } else { " ↑" }
+    let st = v.style(style_text(12.0, ui.FACE_SEMIBOLD, if active { p.accent_soft } else { p.muted }))
+    let name = by == ProcessSort.Name
+    let w: ui.Sizing = if name { .Fill } else { .Fixed { pt: 92.0 } }
+    v.col("${label}_col", ui.Box { w: w, h: .Fixed { pt: 18.0 } }) { mut v =>
+        v.row("btn", ui.Box { w: .Fill, h: .Hug, justify: if name { .Start } else { .End } }) { mut v =>
+            v.on_click(AppMsg.SortBy { by: by })
+            v.text("label", "$label$arrow", st)
+        }
+        if v.hover_within(v.scope_id().child("btn")) { ui.kit.tooltip(mut v, "tip", hint, p.tokens) }
+    }
+}
+
+pub fn draw_gpu_page(s: AppState, p: Palette, _l: PageLayout, mut v: ui.View<AppMsg>) {
+    let t = s.telemetry
+    for i in 0..t.gpus.len() {
+        let g = t.gpus[i]
+        card(p, mut v, "gpu_$i", g.name) { mut v =>
+            kv_row(p, mut v, "dedicated", "Dedicated video memory", format_bytes_iec(g.dedicated_video_bytes))
+            kv_row(p, mut v, "shared", "Shared system memory available", format_bytes_iec(g.shared_system_bytes))
+            kv_row(p, mut v, "self", "GPU memory used by this app at the last full refresh", match g.self_usage_bytes {
+                Metric.Available { value } => format_bytes_iec(value)
+                Metric.Unavailable { reason } => unavailable_reason_label(reason)
+            })
+            kv_row(p, mut v, "ids", "Vendor and device ID", "${hex4(g.vendor_id)}:${hex4(g.device_id)}")
+            kv_row(p, mut v, "engine", "GPU utilization", "Not supported")
+            kv_row(p, mut v, "used", "System-wide GPU memory in use", "Not supported")
+        }
+    }
+    if t.gpus.len() == 0 { collector_empty(p, mut v, t.gpu_health, "graphics adapters") }
+    note(p, mut v, "define", "Adapter details come from DXGI. Windows also has GPU performance counters, but this version has not validated them, so it does not show GPU load.")
+}
+
+pub fn hex4(n: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..4u32 { out.push_byte(digits.byte(((n >> (12 - i * 4)) & 15).to_u64()) & 127) }
+    out
+}
+
+pub fn draw_hardware_page(s: AppState, p: Palette, _l: PageLayout, mut v: ui.View<AppMsg>) {
+    let host = s.snapshot.host
+    card(p, mut v, "hw", "HARDWARE AND OPERATING SYSTEM") { mut v =>
+        kv_row(p, mut v, "os", "Operating system", "${host.os_name} ${host.os_version} (Build ${host.os_build})")
+        kv_row(p, mut v, "env", "Environment", host_environment_label(host.environment))
+        kv_row(p, mut v, "host", "Hostname", host.hostname)
+        kv_row(p, mut v, "arch", "Architecture", host.architecture)
+        kv_row(p, mut v, "cpu", "Processor", host.cpu_model)
+        match s.telemetry.topology {
+            Metric.Available { value } => {
+                kv_row(p, mut v, "cores", "Physical cores", if value.physical_cores == 0 { "Unavailable" } else { "${value.physical_cores}" })
+                kv_row(p, mut v, "logical", "Logical processors", "${value.logical_processors}")
+            }
+            Metric.Unavailable { reason } => kv_row(p, mut v, "cores", "Processor topology", unavailable_reason_label(reason))
+        }
+        kv_row(p, mut v, "ram", "Installed memory visible to Windows", match s.snapshot.memory {
+            Metric.Available { value } => format_bytes_iec(value.total_bytes)
+            Metric.Unavailable { reason } => unavailable_reason_label(reason)
+        })
+    }
+}
+
+pub const REFRESH_CHOICES: [u64; 4] = [500, 1000, 2000, 5000]
+pub const PROCESS_CHOICES: [u64; 3] = [2000, 5000, 10000]
+pub const HISTORY_CHOICES: [u64; 4] = [60, 300, 900, 3600]
+
+priv fn choice_of(values: [u64], current: u64) -> u64 {
+    for i in 0..values.len() { if values[i] == current { return i } }
+    values.len()
+}
+
+priv fn setting_row(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, labels: [str], choice: u64, l: PageLayout, pick: |u64| -> AppMsg) {
+    let lbl = v.style(style_text(13.0, ui.FACE_MEDIUM, p.text))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("label", label, lbl)
+        segments(p, mut v, "pick", labels, choice, std.num.min(l.width - CARD_PAD * 2.0 - 2.0, 420.0), pick)
+    }
+}
+
+pub fn draw_settings_page(s: AppState, p: Palette, l: PageLayout, mut v: ui.View<AppMsg>) {
+    let u = s.settings
+    card(p, mut v, "appearance", "APPEARANCE") { mut v =>
+        setting_row(p, mut v, "theme", "Theme", ["Dark", "Light"], if u.theme == ThemeChoice.Light { 1 } else { 0 }, l) { i =>
+            AppMsg.Change { settings: UserSettings { theme: if i == 1 { .Light } else { .Dark }, ..u } }
+        }
+        setting_row(p, mut v, "motion", "Motion", ["Full", "Reduced"], if u.reduced_motion { 1 } else { 0 }, l) { i =>
+            AppMsg.Change { settings: UserSettings { reduced_motion: i == 1, ..u } }
+        }
+    }
+    card(p, mut v, "sampling", "SAMPLING") { mut v =>
+        setting_row(p, mut v, "fast", "CPU, memory, disk and network interval", ["0.5 s", "1 s", "2 s", "5 s"], choice_of(REFRESH_CHOICES, u.refresh_ms), l) { i =>
+            AppMsg.Change { settings: UserSettings { refresh_ms: REFRESH_CHOICES[i], ..u } }
+        }
+        setting_row(p, mut v, "slow", "Process list interval", ["2 s", "5 s", "10 s"], choice_of(PROCESS_CHOICES, u.process_refresh_ms), l) { i =>
+            AppMsg.Change { settings: UserSettings { process_refresh_ms: PROCESS_CHOICES[i], ..u } }
+        }
+        setting_row(p, mut v, "history", "Chart history", ["1 min", "5 min", "15 min", "60 min"], choice_of(HISTORY_CHOICES, u.history_seconds), l) { i =>
+            AppMsg.Change { settings: UserSettings { history_seconds: HISTORY_CHOICES[i], ..u } }
+        }
+        if s.env.refresh || s.env.history { note(p, mut v, "env", "A WSM_* environment variable is overriding the interval or history for this run.") }
+    }
+    card(p, mut v, "startup", "STARTUP PAGE") { mut v =>
+        let lbl = v.style(style_text(13.0, ui.FACE_MEDIUM, p.text))
+        v.text("current", "Opens on ${nav_label(u.start_page)}", lbl)
+        v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for n in [NavSection.Overview, NavSection.Cpu, NavSection.Memory, NavSection.Processes] {
+                action_button(p, mut v, nav_name(n), nav_label(n), "Open on this page", u.start_page != n, .Change { settings: UserSettings { start_page: n, ..u } })
+            }
+        }
+    }
+    note(p, mut v, "status", settings_status_label(s.settings_status))
+}
+
+pub fn draw_about_page(s: AppState, p: Palette, _l: PageLayout, mut v: ui.View<AppMsg>) {
+    card(p, mut v, "about", "WILSOFT SYSTEM MONITOR") { mut v =>
+        kv_row(p, mut v, "version", "Version", APP_VERSION)
+        kv_row(p, mut v, "lang", "Implementation", "Blood 0.0.29 with a read-only C bridge")
+        kv_row(p, mut v, "ui", "Interface", "Blood ui, Direct3D 12, DirectWrite")
+        kv_row(p, mut v, "cadence", "Sampling", "${s.config.refresh_interval_ms} ms, processes ${s.settings.process_refresh_ms} ms")
+        kv_row(p, mut v, "samples", "Samples collected", "${s.snapshot.sample_count}")
+        kv_row(p, mut v, "dropped", "Samples dropped by the interface", "${s.dropped}")
+        kv_row(p, mut v, "limits", "Alert thresholds", "CPU ${format_percent(s.config.cpu_warn_pct)} / ${format_percent(s.config.cpu_crit_pct)}   Memory ${format_percent(s.config.mem_warn_pct)} / ${format_percent(s.config.mem_crit_pct)}")
+    }
+}

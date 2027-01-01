@@ -3,14 +3,16 @@
 ## Scope & Privilege Model
 
 - **Zero Elevated Privileges:** Wilsoft System Monitor runs entirely as a standard unprivileged user process.
-- **Read-Only Telemetry:** Phase 01 performs only read-only queries against documented Win32 APIs (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`, `GetNativeSystemInfo`, `GetComputerNameA`, `RegGetValueA`).
-- **No Network Activity:** Phase 01 makes zero outbound network calls, opens no listening sockets, and collects or transmits no telemetry externally.
+- **Read-Only Telemetry:** The app only queries documented Windows APIs, listed in `docs/windows-api-matrix.md`. It cannot end processes, change services or write the registry.
+- **Least Process Access:** `PROCESS_QUERY_LIMITED_INFORMATION` is the only right requested. Command lines and environment variables are never read.
+- **No Network Activity:** The app opens no connections and sends no data. Network figures come from adapter counters; packets are not captured.
+- **One Local File:** Preferences are saved to `%APPDATA%\Wilsoft\System Monitor\settings.json`. No monitoring data is written to disk.
 - **No Shell Execution:** System metrics are collected directly through native Win32 FFI calls rather than spawning PowerShell, CMD, or scripting runtimes.
 
 ## Blood Capability & FFI Boundaries
 
 - Blood `caps` and `ffi` declarations in `package.blood` explicitly bound host access.
-- `Win32Api` lists only the exact six Win32 symbols required for Phase 01 telemetry.
+- `Win32Api` declares six Win32 functions. `NativeApi` declares the C bridge in `collectors/win32_native.c`, audited in `docs/ffi-security-audit.md`.
 - Registry reads use `RegGetValueA` with explicit value-type flags (`RRF_RT_REG_SZ`, `RRF_RT_REG_DWORD`) and fixed-size bounded buffers (`512` bytes / `4` bytes), requiring no handle allocation.
 - Environment configuration variables (`WSM_*`) are parsed strictly with numeric bounds clamping and safe fallbacks.
 

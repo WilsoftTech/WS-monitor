@@ -1,0 +1,81 @@
+namespace wilsoft_monitor
+
+/// One live expectation about real Windows data.
+struct LiveCheck {
+    name: str
+    ok: bool
+}
+
+/// Runs the native collectors against this computer and checks facts that must hold on any
+/// healthy Windows 10 or 11 system. Kept apart from `blood test`, which never touches live data.
+pub fn run_live_checks() -> u8 needs { TelemetryProbe, NativeApi, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let none: Metric<f64> = .Unavailable { reason: .MissingData }
+    let t = Telemetry.new(DEFAULT_HISTORY_CAPACITY, NS_PER_SEC)
+    let fixed = TelemetryProbe.read_static()
+    let _ = TelemetryProbe.read_fast()
+    let first = TelemetryProbe.read_fast()
+    let perf_ok = first.disks_ok && first.nets_ok
+    t.ingest_fast(move first, none, none)
+    t.ingest_processes(TelemetryProbe.read_processes())
+    std.sys.Clock.sleep(std.time.millis(1000))
+    t.ingest_fast(TelemetryProbe.read_fast(), none, none)
+    t.ingest_processes(TelemetryProbe.read_processes())
+    t.ingest_volumes(TelemetryProbe.read_volumes())
+
+    let checks: Vec<LiveCheck> = [LiveCheck { name: "disk and network collectors answered", ok: perf_ok }]
+    let (logical, physical) = match fixed.topology {
+        Metric.Available { value } => (value.logical_processors.to_u64(), value.physical_cores.to_u64())
+        Metric.Unavailable { .. } => (0u64, 0u64)
+    }
+    checks.push(LiveCheck { name: "topology: physical cores do not exceed logical processors", ok: physical > 0 && physical <= logical })
+    checks.push(LiveCheck { name: "one reading per logical processor", ok: t.cores.len() == logical })
+    let cores_ok = t.cores.len() > 0
+    for c in t.cores {
+        match c.usage {
+            Metric.Available { value } => if value.total_pct < 0.0 || value.total_pct > 100.0 { cores_ok = false }
+            Metric.Unavailable { .. } => cores_ok = false
+        }
+    }
+    checks.push(LiveCheck { name: "every core reads between 0 and 100 percent", ok: cores_ok })
+    checks.push(LiveCheck { name: "commit charge is within its limit", ok: match t.commit {
+        Metric.Available { value: m } => m.commit_bytes > 0 && m.commit_bytes <= m.commit_limit_bytes
+        Metric.Unavailable { .. } => false
+    } })
+    let system_drive = false
+    for v in t.volumes {
+        if volume_usage(v) is .Available { value } && value.total_bytes > 0 && value.used_bytes <= value.total_bytes { system_drive = true }
+    }
+    checks.push(LiveCheck { name: "at least one drive reports a valid size", ok: system_drive })
+    checks.push(LiveCheck { name: "network throughput is measurable on the second sample", ok: t.net_down_bps is .Available { .. } })
+
+    let own = false
+    let bounded = true
+    for r in t.processes {
+        if r.name.starts_with("wilsoft_monitor") && r.working_set is .Available { .. } && r.cpu_pct is .Available { .. } { own = true }
+        if r.cpu_pct is .Available { value } && (value < 0.0 || value > 100.0) { bounded = false }
+    }
+    checks.push(LiveCheck { name: "this program finds itself in the process list", ok: own })
+    checks.push(LiveCheck { name: "process CPU stays between 0 and 100 percent", ok: bounded })
+
+    let before = native_self_metrics()
+    for _i in 0..50 {
+        let _ = TelemetryProbe.read_fast()
+        let _ = TelemetryProbe.read_processes()
+        let _ = TelemetryProbe.read_static()
+    }
+    let after = native_self_metrics()
+    let stable = false
+    if before is .Some(b) && after is .Some(a) { stable = a.handle_count <= b.handle_count + 2 }
+    checks.push(LiveCheck { name: "50 collection rounds leave no extra handles open", ok: stable })
+    TelemetryProbe.close()
+    TelemetryProbe.close()
+    checks.push(LiveCheck { name: "closing the collectors twice is safe", ok: true })
+
+    let failed: u64 = 0
+    for c in checks {
+        if !c.ok { failed += 1 }
+        std.sys.Stdio.write_out("${if c.ok { "PASS" } else { "FAIL" }}  ${c.name}\n")?
+    }
+    std.sys.Stdio.write_out("${checks.len() - failed} passed, $failed failed\n")?
+    if failed == 0 { 0u8 } else { 1u8 }
+}

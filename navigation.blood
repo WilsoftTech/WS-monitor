@@ -1,0 +1,55 @@
+namespace wilsoft_monitor
+
+@derive(Copy, Eq)
+pub enum NavSection {
+    Overview
+    Cpu
+    Memory
+    Storage
+    Network
+    Processes
+    Gpu
+    Hardware
+    Settings
+    About
+}
+
+pub const NAV_SECTIONS: [NavSection; 10] = [.Overview, .Cpu, .Memory, .Storage, .Network, .Processes, .Gpu, .Hardware, .Settings, .About]
+
+/// Stable name used in the settings file.
+pub fn nav_name(n: NavSection) -> str {
+    match n {
+        NavSection.Overview => "overview"
+        NavSection.Cpu => "cpu"
+        NavSection.Memory => "memory"
+        NavSection.Storage => "storage"
+        NavSection.Network => "network"
+        NavSection.Processes => "processes"
+        NavSection.Gpu => "gpu"
+        NavSection.Hardware => "hardware"
+        NavSection.Settings => "settings"
+        NavSection.About => "about"
+    }
+}
+
+pub fn nav_from_name(name: str) -> Option<NavSection> {
+    for n in NAV_SECTIONS {
+        if nav_name(n) == name { return .Some(n) }
+    }
+    .None
+}
+
+pub fn nav_label(n: NavSection) -> str {
+    match n {
+        NavSection.Overview => "System Overview"
+        NavSection.Cpu => "CPU"
+        NavSection.Memory => "Memory"
+        NavSection.Storage => "Storage"
+        NavSection.Network => "Network"
+        NavSection.Processes => "Processes"
+        NavSection.Gpu => "GPU"
+        NavSection.Hardware => "Hardware Info"
+        NavSection.Settings => "Settings"
+        NavSection.About => "Runtime & Build"
+    }
+}

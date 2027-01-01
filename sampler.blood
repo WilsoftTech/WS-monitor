@@ -1,0 +1,97 @@
+namespace wilsoft_monitor
+
+// Background sampling. One worker task owns every Phase 02 collector, so a slow OS call delays
+// the next sample and never the window. Results cross to the UI through a bounded channel.
+
+/// Batches the UI may fall behind by. When full, the newest batch is dropped and counted.
+pub const SAMPLER_QUEUE: u64 = 16
+/// Capacity changes slowly, so drives are polled less often than counters.
+pub const VOLUME_REFRESH_MS: u64 = 10000
+
+/// Shared controls between the UI thread and the worker.
+pub struct SamplerControl {
+    priv stop: std.sync.Atomic<u32>
+    priv refresh: std.sync.Atomic<u32>
+    priv fast_ms: std.sync.Atomic<u64>
+    priv process_ms: std.sync.Atomic<u64>
+    priv dropped: std.sync.Atomic<u64>
+}
+
+pub fn SamplerControl.new(fast_ms: u64, process_ms: u64) -> SamplerControl {
+    SamplerControl {
+        stop: std.sync.Atomic.new(0u32)
+        refresh: std.sync.Atomic.new(0u32)
+        fast_ms: std.sync.Atomic.new(fast_ms)
+        process_ms: std.sync.Atomic.new(process_ms)
+        dropped: std.sync.Atomic.new(0u64)
+    }
+}
+
+pub fn SamplerControl.request_stop(c: SamplerControl) {
+    c.stop.store(1, std.sync.Ordering.Release)
+}
+
+/// Asks for every collector, including static hardware information, to run again.
+pub fn SamplerControl.request_refresh(c: SamplerControl) {
+    c.refresh.store(1, std.sync.Ordering.Release)
+}
+
+pub fn SamplerControl.set_intervals(c: SamplerControl, fast_ms: u64, process_ms: u64) {
+    c.fast_ms.store(fast_ms, std.sync.Ordering.Release)
+    c.process_ms.store(process_ms, std.sync.Ordering.Release)
+}
+
+pub fn SamplerControl.dropped_batches(c: SamplerControl) -> u64 {
+    c.dropped.load(std.sync.Ordering.Relaxed)
+}
+
+priv fn deliver(ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, move batch: TelemetryBatch) {
+    match ch.try_send(move batch) {
+        .Ok(_) => {}
+        .Err(_) => {
+            let _ = ctl.dropped.fetch_add(1, std.sync.Ordering.Relaxed)
+        }
+    }
+}
+
+/// Worst-case delay before the worker notices a stop, refresh or interval change.
+priv const CONTROL_POLL_NS: u64 = 100000000
+
+/// Runs until `ctl` asks it to stop. Call from a forked task.
+pub fn run_sampler(ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl) needs { TelemetryProbe, std.tasks.Tasks } {
+    deliver(ch, ctl, .Static { sample: TelemetryProbe.read_static() })
+    let fast_ms = ctl.fast_ms.load(std.sync.Ordering.Acquire)
+    let process_ms = ctl.process_ms.load(std.sync.Ordering.Acquire)
+    let schedule = SampleSchedule.new(fast_ms, process_ms, VOLUME_REFRESH_MS)
+    let volume_reads: u64 = 0
+    while ctl.stop.load(std.sync.Ordering.Acquire) == 0 {
+        let want_fast = ctl.fast_ms.load(std.sync.Ordering.Acquire)
+        let want_process = ctl.process_ms.load(std.sync.Ordering.Acquire)
+        if want_fast != fast_ms || want_process != process_ms {
+            fast_ms = want_fast
+            process_ms = want_process
+            schedule = SampleSchedule.new(fast_ms, process_ms, VOLUME_REFRESH_MS)
+        }
+        if ctl.refresh.load(std.sync.Ordering.Acquire) != 0 {
+            ctl.refresh.store(0, std.sync.Ordering.Release)
+            schedule.expire()
+            deliver(ch, ctl, .Static { sample: TelemetryProbe.read_static() })
+        }
+        let due = schedule.due(std.perf.now_ns())
+        if due.fast { deliver(ch, ctl, .Fast { sample: TelemetryProbe.read_fast() }) }
+        if due.processes { deliver(ch, ctl, .Processes { sample: TelemetryProbe.read_processes() }) }
+        if due.volumes {
+            deliver(ch, ctl, .Volumes { sample: TelemetryProbe.read_volumes() })
+            volume_reads += 1
+            // The startup read ran before the window had allocated any graphics memory.
+            if volume_reads == 2 { deliver(ch, ctl, .Static { sample: TelemetryProbe.read_static() }) }
+        }
+        let wait = std.num.min(schedule.wait_ns(std.perf.now_ns()), CONTROL_POLL_NS)
+        if wait > 0 {
+            std.tasks.sleep(std.time.nanos(wait)) catch {
+                std.tasks.Cancelled { .. } => break
+            }
+        }
+    }
+    TelemetryProbe.close()
+}

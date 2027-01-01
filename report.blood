@@ -1,0 +1,75 @@
+namespace wilsoft_monitor
+
+/// Prints every Phase 02 collector after two consecutive samples one second apart.
+pub fn run_cli_report() -> u8 needs { TelemetryProbe, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let t = Telemetry.new(DEFAULT_HISTORY_CAPACITY, NS_PER_SEC)
+    let fixed = TelemetryProbe.read_static()
+    t.topology = fixed.topology
+    let none: Metric<f64> = .Unavailable { reason: .MissingData }
+    // The first PDH read loads its counter libraries, so take it before starting the clock.
+    let _ = TelemetryProbe.read_fast()
+    for i in 0..2u64 {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(1000)) }
+        t.ingest_fast(TelemetryProbe.read_fast(), none, none)
+        t.ingest_processes(TelemetryProbe.read_processes())
+    }
+    t.ingest_volumes(TelemetryProbe.read_volumes())
+    TelemetryProbe.close()
+
+    let out: Vec<str> = ["Wilsoft System Monitor — Collector Report", "", "[CPU]"]
+    match t.topology {
+        Metric.Available { value } => out.push("Physical cores ${value.physical_cores}, logical processors ${value.logical_processors}, groups ${value.processor_groups}, base ${value.base_mhz} MHz")
+        Metric.Unavailable { reason } => out.push("Topology: ${unavailable_reason_label(reason)}")
+    }
+    out.push("Average effective clock: ${metric_text(t.effective_mhz, format_mhz)}")
+    for c in t.cores {
+        out.push(match c.usage {
+            Metric.Available { value } => "CPU ${c.group}:${c.index}  ${format_percent(value.total_pct)} (user ${format_percent(value.user_pct)}, kernel ${format_percent(value.kernel_pct)})"
+            Metric.Unavailable { reason } => "CPU ${c.group}:${c.index}  ${unavailable_reason_label(reason)}"
+        })
+    }
+    out.push("")
+    out.push("[Memory]")
+    match t.commit {
+        Metric.Available { value: m } => {
+            out.push("Commit ${format_bytes_iec(m.commit_bytes)} of ${format_bytes_iec(m.commit_limit_bytes)}, peak ${format_bytes_iec(m.commit_peak_bytes)}")
+            out.push(if m.pagefile_ok { "Page file ${format_bytes_iec(m.pagefile_used_bytes)} of ${format_bytes_iec(m.pagefile_total_bytes)}" } else { "Page file: unavailable" })
+        }
+        Metric.Unavailable { reason } => out.push(unavailable_reason_label(reason))
+    }
+    out.push("")
+    out.push("[Storage]")
+    for v in t.volumes {
+        out.push("${v.root} ${drive_kind_label(v.kind)}: ${match volume_usage(v) {
+            Metric.Available { value } => "${format_percent(value.used_pct)} used, ${format_bytes_iec(value.used_bytes)} of ${format_bytes_iec(value.total_bytes)}"
+            Metric.Unavailable { reason } => unavailable_reason_label(reason)
+        }}")
+    }
+    for d in t.disks {
+        out.push("Disk ${d.name}  read ${metric_text(d.read_bps, format_rate)}, write ${metric_text(d.write_bps, format_rate)}, active ${metric_text(d.active_pct, format_percent)}")
+    }
+    out.push("")
+    out.push("[Network]")
+    for n in t.nets {
+        out.push("${n.name} (${interface_type_label(n.if_type)}, ${if n.up { "up" } else { "down" }}${if n.hardware { "" } else { ", virtual" }}): down ${metric_text(n.down_bps, format_rate)}, up ${metric_text(n.up_bps, format_rate)}")
+    }
+    out.push("")
+    let readable: u64 = 0
+    for r in t.processes { if r.working_set is .Available { .. } { readable += 1 } }
+    out.push("[Processes] ${t.process_total} total, $readable readable without administrator rights")
+    for ix in select_processes(t.processes, "", .WorkingSet, true) {
+        if out.len() > 200 { break }
+        let r = t.processes[ix]
+        out.push("${r.pid}  ${r.name}  CPU ${metric_cell(r.cpu_pct, format_percent)}  working set ${bytes_cell(r.working_set)}  private ${bytes_cell(r.private_bytes)}")
+        readable = readable + 1
+        if r.working_set is .Unavailable { .. } { break }
+    }
+    out.push("")
+    out.push("[GPU]")
+    for g in fixed.gpus {
+        out.push("${g.name}: dedicated ${format_bytes_iec(g.dedicated_video_bytes)}, shared ${format_bytes_iec(g.shared_system_bytes)}. Utilization: not supported")
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.text.join(out, "\n"))?
+    0u8
+}

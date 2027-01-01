@@ -1,6 +1,6 @@
 # Roadmap — Wilsoft System Monitor
 
-## Phase 01 — Engineering Foundation & Functional Prototype (Current)
+## Phase 01 — Engineering Foundation & Functional Prototype (Complete)
 
 - Verify installed Blood toolchain and configure official Blood coding skill for Claude Code.
 - Establish modular Blood package structure and engineering documentation.
@@ -11,15 +11,16 @@
 - Implement deterministic unit tests and reproducible performance benchmarks.
 - Publish `docs/phase-01-report.md` and `docs/blood-capability-matrix.md`.
 
-## Phase 02 — Extended Telemetry & Live Visualizers (Requires Approval)
+## Phase 02 — Extended Telemetry & Live Visualizers (Complete, awaiting review)
 
-- Per-core CPU utilization breakdown and live scrolling sparkline charts.
-- Disk I/O, volume capacity, and physical drive metadata collectors.
-- Network interface throughput (RX/TX bytes/sec) and link status.
-- Process table with sorting, filtering, and memory/CPU usage per process.
-- Battery, thermal, and GPU adapters where exposed without elevated privileges.
+- Per-core CPU, commit and page file, storage, network, and a read-only process table.
+- Live charts, light and dark themes, saved settings, background sampling.
+- Separate desktop and command-line programs.
+- Not delivered: GPU load, battery and thermal readings. See `docs/phase-02-report.md`.
 
-## Phase 03 — Cross-Platform Parity & Alerting (Planned)
+## Phase 03 — Cross-Platform Parity & Alerting (Requires Approval)
+
+The Phase 02 report recommends validating GPU counters and deciding on text rendering memory first.
 
 - Native Linux collector (`/proc/stat`, `/proc/meminfo`, `/proc/uptime`) and WSL guest detection.
 - Native macOS collector (`host_processor_info`, `host_statistics64`, `sysctl`).

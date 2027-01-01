@@ -1,0 +1,52 @@
+namespace wilsoft_monitor
+
+test "settings round trip through json" {
+    let s = UserSettings { theme: .Light, refresh_ms: 2000, process_refresh_ms: 5000, history_seconds: 300, reduced_motion: true, start_page: .Processes }
+    assert parse_settings(render_settings(s)) == .Some(s)
+}
+
+test "missing malformed and out of range settings fall back safely" {
+    assert parse_settings("{}") == .Some(default_settings())
+    assert parse_settings("") is .None
+    assert parse_settings("{\"refresh_ms\":") is .None
+    assert parse_settings("{\"refresh_ms\":\"fast\"}") is .None
+    let .Some(s) = parse_settings("{\"refresh_ms\":1,\"process_refresh_ms\":1,\"history_seconds\":999999,\"theme\":\"neon\",\"start_page\":\"nowhere\",\"future\":[1]}") else { assert false }
+    assert s.refresh_ms == MIN_REFRESH_MS && s.process_refresh_ms == MIN_PROCESS_REFRESH_MS
+    assert s.history_seconds == 3600 && s.theme == ThemeChoice.Dark && s.start_page == NavSection.Overview
+}
+
+test "history points follow interval and window" {
+    let d = default_settings()
+    assert history_points(d) == 60
+    assert history_points(UserSettings { refresh_ms: 2000, ..d }) == 30
+    assert history_points(UserSettings { refresh_ms: 250, history_seconds: 3600, ..d }) == MAX_HISTORY_CAPACITY
+    assert history_points(UserSettings { refresh_ms: 60000, history_seconds: 30, ..d }) == MIN_HISTORY_CAPACITY
+}
+
+test "environment variables win over saved settings" {
+    let s = UserSettings { refresh_ms: 5000, history_seconds: 300, ..default_settings() }
+    let cfg = MonitorConfig { refresh_interval_ms: 500, history_capacity: 77, ..default_config() }
+    let env = apply_settings(cfg, s, EnvOverrides { refresh: true, history: true })
+    assert env.refresh_interval_ms == 500 && env.history_capacity == 77
+    let saved = apply_settings(cfg, s, EnvOverrides { refresh: false, history: false })
+    assert saved.refresh_interval_ms == 5000 && saved.history_capacity == 60
+}
+
+test "settings persist to disk and survive a corrupt file" {
+    provide { std.sys.MemFs } {
+        let dir: Option<str> = .Some("/cfg/app")
+        assert load_settings(dir) == (default_settings(), SettingsStatus.Defaults)
+        let s = UserSettings { reduced_motion: true, ..default_settings() }
+        assert save_settings(dir, s) == SettingsStatus.Saved
+        assert load_settings(dir) == (s, SettingsStatus.Loaded)
+        std.sys.Fs.write_atomic(std.path.join("/cfg/app", "settings.json"), std.bytes.of_str("{{{"))?
+        assert load_settings(dir) == (default_settings(), SettingsStatus.Malformed)
+        assert load_settings(.None) == (default_settings(), SettingsStatus.NoFolder)
+        assert save_settings(.None, s) == SettingsStatus.NoFolder
+    }
+}
+
+test "every page name round trips" {
+    for n in NAV_SECTIONS { assert nav_from_name(nav_name(n)) == .Some(n) }
+    assert nav_from_name("") is .None
+}

@@ -1,0 +1,319 @@
+namespace wilsoft_monitor
+
+priv fn near(m: Metric<f64>, want: f64) -> bool {
+    match m {
+        Metric.Available { value } => value > want - 0.01 && value < want + 0.01
+        Metric.Unavailable { .. } => false
+    }
+}
+
+priv fn why(m: Metric<f64>) -> Option<UnavailableReason> {
+    match m {
+        Metric.Available { .. } => .None
+        Metric.Unavailable { reason } => .Some(reason)
+    }
+}
+
+priv fn core(idle: u64, kernel: u64, user: u64, time: u64) -> CoreCounters {
+    CoreCounters { group: 0, index: 0, valid: true, idle_100ns: idle, kernel_100ns: kernel, user_100ns: user, time_100ns: time }
+}
+
+priv fn usage_reason(m: Metric<CpuUtilization>) -> Option<UnavailableReason> {
+    match m {
+        Metric.Available { .. } => .None
+        Metric.Unavailable { reason } => .Some(reason)
+    }
+}
+
+priv fn base_sample(ts: u64) -> RawSample {
+    RawSample {
+        timestamp_ns: ts
+        cpu_counters: .Unavailable { reason: .MissingData }
+        memory: .Unavailable { reason: .MissingData }
+        uptime_ms: .Unavailable { reason: .MissingData }
+        collection_latency_ns: 0
+    }
+}
+
+priv fn disk(read: u64, write: u64, idle: u64, time: u64) -> DiskCounters {
+    DiskCounters { name: "0 C:", valid: true, read_bytes: read, write_bytes: write, idle_100ns: idle, time_100ns: time }
+}
+
+priv fn nic(luid: u64, hardware: bool, rx: u64, tx: u64) -> NetCounters {
+    NetCounters { name: "nic$luid", luid: luid, if_type: 6, up: true, hardware: hardware, rx_link_bps: 1000, tx_link_bps: 1000, rx_bytes: rx, tx_bytes: tx }
+}
+
+priv fn fast(ts: u64, move disks: Vec<DiskCounters>, move nets: Vec<NetCounters>) -> FastSample {
+    FastSample {
+        base: base_sample(ts)
+        timestamp_ns: ts
+        latency_ns: 5000
+        perf_ok: true
+        cores: [core(ts / 200, 0, ts / 200, ts / 100)]
+        disks_ok: true
+        disks: disks
+        performance_pct: .Unavailable { reason: .MissingData }
+        commit: .Unavailable { reason: .MissingData }
+        nets_ok: true
+        nets: nets
+    }
+}
+
+priv fn proc(pid: u32, name: str, created: u64, cpu: u64, ws: u64) -> ProcessRaw {
+    ProcessRaw { pid: pid, name: name.clone(), threads: 1, times_ok: true, mem_ok: true, created_100ns: created, cpu_100ns: cpu, working_set_bytes: ws, private_bytes: ws }
+}
+
+priv fn procs(ts: u64, move list: Vec<ProcessRaw>) -> ProcessSample {
+    ProcessSample { timestamp_ns: ts, latency_ns: 1000, ok: true, total: list.len().to_u32(), processes: list }
+}
+
+priv const PCT: Metric<f64> = .Available { value: 50.0 }
+
+test "per core utilization splits user kernel and idle" {
+    match calculate_core_utilization(core(0, 0, 0, 1000), core(400, 250, 350, 2000)) {
+        Metric.Available { value } => {
+            assert near(.Available { value: value.total_pct }, 60.0)
+            assert near(.Available { value: value.user_pct }, 35.0)
+            assert near(.Available { value: value.kernel_pct }, 25.0)
+            assert near(.Available { value: value.idle_pct }, 40.0)
+        }
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "per core utilization clamps idle overshoot to zero load" {
+    match calculate_core_utilization(core(0, 0, 0, 0), core(1020, 0, 0, 1000)) {
+        Metric.Available { value } => assert value.total_pct == 0.0
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "per core utilization reports reset zero interval missing and mismatched cores" {
+    assert usage_reason(calculate_core_utilization(core(500, 0, 0, 1000), core(1, 0, 0, 2000))) == .Some(UnavailableReason.CounterReset)
+    assert usage_reason(calculate_core_utilization(core(0, 0, 0, 1000), core(0, 0, 0, 1000))) == .Some(UnavailableReason.DivisionByZero)
+    let gone = CoreCounters { valid: false, ..core(0, 0, 0, 0) }
+    assert usage_reason(calculate_core_utilization(core(0, 0, 0, 1000), gone)) == .Some(UnavailableReason.MissingData)
+    assert usage_reason(calculate_core_utilization(gone, core(0, 0, 0, 1000))) == .Some(UnavailableReason.NotYetSampled)
+    let other_group = CoreCounters { group: 1, ..core(0, 0, 0, 2000) }
+    assert usage_reason(calculate_core_utilization(core(0, 0, 0, 1000), other_group)) == .Some(UnavailableReason.InvalidValue)
+}
+
+test "counter rate uses elapsed time and guards reset zero and overflow" {
+    assert near(counter_rate(1000, 3000, 2 * NS_PER_SEC), 1000.0)
+    assert near(counter_rate(0, 500, NS_PER_SEC / 2), 1000.0)
+    assert why(counter_rate(5, 4, NS_PER_SEC)) == .Some(UnavailableReason.CounterReset)
+    assert why(counter_rate(1, 2, 0)) == .Some(UnavailableReason.DivisionByZero)
+    // A full-range delta would overflow u64 if multiplied before conversion.
+    assert why(counter_rate(0, std.u64.MAX, 1)) == .None
+}
+
+test "ratio percent guards zero and part above whole" {
+    assert near(ratio_percent(25, 100), 25.0)
+    assert why(ratio_percent(1, 0)) == .Some(UnavailableReason.DivisionByZero)
+    assert why(ratio_percent(2, 1)) == .Some(UnavailableReason.InvalidValue)
+}
+
+test "process cpu is a share of all logical processors" {
+    // One core fully busy for one second on a 10-processor machine.
+    assert near(process_cpu_percent(0, 10000000, NS_PER_SEC, 10), 10.0)
+    assert why(process_cpu_percent(10, 5, NS_PER_SEC, 10)) == .Some(UnavailableReason.CounterReset)
+    assert why(process_cpu_percent(0, 5, 0, 10)) == .Some(UnavailableReason.DivisionByZero)
+    assert why(process_cpu_percent(0, 5, NS_PER_SEC, 0)) == .Some(UnavailableReason.DivisionByZero)
+}
+
+test "effective clock scales base clock and rejects bad input" {
+    let topo: Metric<CpuTopology> = .Available { value: CpuTopology { logical_processors: 10, physical_cores: 8, processor_groups: 1, base_mhz: 2000 } }
+    assert near(effective_mhz(topo, .Available { value: 150.0 }), 3000.0)
+    assert why(effective_mhz(topo, .Available { value: 0.0 })) == .Some(UnavailableReason.InvalidValue)
+    assert why(effective_mhz(.Unavailable { reason: .ApiError }, PCT)) == .Some(UnavailableReason.ApiError)
+}
+
+test "time series ring keeps newest samples and gaps" {
+    let s = TimeSeries.new(3)
+    s.push(.Some(1.0))
+    s.push(.None)
+    s.push(.Some(3.0))
+    s.push(.Some(4.0))
+    assert s.len() == 3
+    assert s.at(0) is .None
+    assert s.at(1) == .Some(3.0)
+    assert s.last() == .Some(4.0)
+    assert s.at(3) is .None
+    assert s.max() == 4.0
+    for i in 0..1000 { s.push(.Some(i.to_f64())) }
+    assert s.len() == 3
+    let small = s.resized(2)
+    assert small.len() == 2 && small.last() == .Some(999.0)
+    let big = s.resized(10)
+    big.push(.Some(5.0))
+    assert big.len() == 4 && big.last() == .Some(5.0)
+}
+
+test "time series rejects nan and negative values as gaps" {
+    let s = TimeSeries.new(4)
+    s.push(.Some(-1.0))
+    let zero: f64 = 0.0
+    s.push(.Some(zero / zero))
+    assert s.at(0) is .None && s.at(1) is .None
+}
+
+test "missed samples become gaps only after a real stall" {
+    assert missed_samples(NS_PER_SEC, NS_PER_SEC, 60) == 0
+    assert missed_samples(2 * NS_PER_SEC, NS_PER_SEC, 60) == 0
+    assert missed_samples(5 * NS_PER_SEC, NS_PER_SEC, 60) == 4
+    assert missed_samples(10000 * NS_PER_SEC, NS_PER_SEC, 60) == 60
+    assert missed_samples(NS_PER_SEC, 0, 60) == 0
+}
+
+test "disk and network throughput over real elapsed time" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    t.ingest_fast(fast(NS_PER_SEC, [disk(0, 0, 100, 1000)], [nic(1, true, 0, 0), nic(2, false, 0, 0)]), PCT, PCT)
+    assert why(t.disk_read_bps) == .Some(UnavailableReason.NotYetSampled)
+    assert why(t.net_down_bps) == .Some(UnavailableReason.NotYetSampled)
+    t.ingest_fast(fast(3 * NS_PER_SEC, [disk(2000, 4000, 850, 2000)], [nic(1, true, 600, 200), nic(2, false, 600, 200)]), PCT, PCT)
+    assert near(t.disk_read_bps, 1000.0)
+    assert near(t.disk_write_bps, 2000.0)
+    assert near(t.disks[0].active_pct, 25.0)
+    // The virtual adapter repeats the physical adapter's traffic and is not added to the total.
+    assert near(t.net_down_bps, 300.0)
+    assert near(t.net_up_bps, 100.0)
+    assert near(t.nets[1].down_bps, 300.0)
+    assert t.cpu_series.len() == 2
+    match t.cores[0].usage {
+        Metric.Available { value } => assert near(.Available { value: value.total_pct }, 50.0)
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "interface reset removal and arrival never produce a false rate" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    t.ingest_fast(fast(NS_PER_SEC, [], [nic(1, true, 900, 900), nic(2, true, 50, 50)]), PCT, PCT)
+    t.ingest_fast(fast(2 * NS_PER_SEC, [], [nic(1, true, 10, 10), nic(3, true, 7000, 7000)]), PCT, PCT)
+    assert why(t.nets[0].down_bps) == .Some(UnavailableReason.CounterReset)
+    assert why(t.nets[1].down_bps) == .Some(UnavailableReason.NotYetSampled)
+    assert t.nets.len() == 2
+    assert t.down_series.last() is .None
+    assert why(t.disk_read_bps) == .Some(UnavailableReason.MissingData)
+}
+
+test "sleep leaves a gap in the charts" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    t.ingest_fast(fast(NS_PER_SEC, [], []), PCT, PCT)
+    t.ingest_fast(fast(11 * NS_PER_SEC, [], []), PCT, PCT)
+    assert t.cpu_series.len() == 11
+    assert t.cpu_series.at(5) is .None
+    assert t.cpu_series.last() == .Some(50.0)
+}
+
+test "process exit arrival and pid reuse" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    t.topology = .Available { value: CpuTopology { logical_processors: 10, physical_cores: 8, processor_groups: 1, base_mhz: 2000 } }
+    t.ingest_processes(procs(NS_PER_SEC, [proc(10, "a.exe", 1, 0, 100), proc(20, "b.exe", 2, 500, 200)]))
+    assert why(t.processes[0].cpu_pct) == .Some(UnavailableReason.NotYetSampled)
+    // 20 exited and its PID now belongs to a newer process; 30 is new.
+    t.ingest_processes(procs(2 * NS_PER_SEC, [proc(10, "a.exe", 1, 10000000, 100), proc(20, "c.exe", 99, 90000000, 200), proc(30, "d.exe", 100, 1, 1)]))
+    assert near(t.processes[0].cpu_pct, 10.0)
+    assert why(t.processes[1].cpu_pct) == .Some(UnavailableReason.NotYetSampled)
+    assert why(t.processes[2].cpu_pct) == .Some(UnavailableReason.NotYetSampled)
+    t.ingest_processes(procs(3 * NS_PER_SEC, [proc(10, "a.exe", 1, 10000000, 100)]))
+    assert t.processes.len() == 1 && near(t.processes[0].cpu_pct, 0.0)
+}
+
+test "denied processes and failed scans are explicit" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    let locked = ProcessRaw { times_ok: false, mem_ok: false, ..proc(4, "System", 0, 0, 0) }
+    t.ingest_processes(procs(NS_PER_SEC, [locked]))
+    assert why(t.processes[0].cpu_pct) == .Some(UnavailableReason.AccessDenied)
+    assert t.processes[0].working_set is .Unavailable { .. }
+    t.ingest_processes(ProcessSample { timestamp_ns: 2 * NS_PER_SEC, latency_ns: 1, ok: false, total: 0, processes: [] })
+    assert t.processes.len() == 1
+    assert t.process_health.failures == 1
+    assert t.process_health.state(2 * NS_PER_SEC, NS_PER_SEC) == CollectorState.Failing
+}
+
+test "process selection searches sorts and keeps unavailable last" {
+    let t = Telemetry.new(60, NS_PER_SEC)
+    let locked = ProcessRaw { times_ok: false, mem_ok: false, ..proc(4, "System", 0, 0, 0) }
+    t.ingest_processes(procs(NS_PER_SEC, [proc(7, "Zed.exe", 1, 0, 300), locked, proc(9, "alpha.exe", 1, 0, 900), proc(8, "beta.exe", 1, 0, 300)]))
+    let by_mem = select_processes(t.processes, "", .WorkingSet, true)
+    assert by_mem[0] == 2 && by_mem[1] == 0 && by_mem[2] == 3 && by_mem[3] == 1
+    let up = select_processes(t.processes, "", .WorkingSet, false)
+    assert up[0] == 0 && up[2] == 2 && up[3] == 1
+    let names = select_processes(t.processes, "", .Name, false)
+    assert names[0] == 2 && names[3] == 0
+    let found = select_processes(t.processes, " ALPHA ", .Cpu, true)
+    assert found.len() == 1 && found[0] == 2
+    let pid = select_processes(t.processes, "8", .Cpu, true)
+    assert pid.len() == 1 && pid[0] == 3
+    assert select_processes(t.processes, "nothing", .Cpu, true).len() == 0
+}
+
+test "volume usage distinguishes ready missing and network drives" {
+    let v = VolumeRaw { root: "C:", kind: .Fixed, state: .Ready, total_bytes: 1000, free_bytes: 250, available_bytes: 100 }
+    match volume_usage(v) {
+        Metric.Available { value } => assert value.used_bytes == 750 && near(.Available { value: value.used_pct }, 75.0)
+        Metric.Unavailable { .. } => assert false
+    }
+    assert volume_usage(VolumeRaw { state: .NotReady, ..v.clone() }) is .Unavailable { reason: .MissingData }
+    assert volume_usage(VolumeRaw { state: .NotPolled, ..v.clone() }) is .Unavailable { reason: .NotPolled }
+    assert volume_usage(VolumeRaw { total_bytes: 0, free_bytes: 0, ..v.clone() }) is .Unavailable { reason: .DivisionByZero }
+    assert drive_kind_from_win32(5) == DriveKind.Optical && drive_kind_from_win32(99) == DriveKind.Unknown
+}
+
+test "schedule runs groups independently without bursts" {
+    let s = SampleSchedule.new(1000, 2000, 10000)
+    let t0 = 100 * NS_PER_SEC
+    assert s.due(t0) == DueCollectors { fast: true, processes: true, volumes: true }
+    assert s.due(t0 + 500 * NS_PER_MS) == DueCollectors { fast: false, processes: false, volumes: false }
+    assert s.wait_ns(t0 + 400 * NS_PER_MS) == 600 * NS_PER_MS
+    assert s.due(t0 + NS_PER_SEC) == DueCollectors { fast: true, processes: false, volumes: false }
+    assert s.due(t0 + 2 * NS_PER_SEC) == DueCollectors { fast: true, processes: true, volumes: false }
+    // After a long stall each group fires once, then resumes its interval.
+    assert s.due(t0 + 60 * NS_PER_SEC) == DueCollectors { fast: true, processes: true, volumes: true }
+    assert s.due(t0 + 60 * NS_PER_SEC + 1) == DueCollectors { fast: false, processes: false, volumes: false }
+    s.expire()
+    assert s.due(t0 + 60 * NS_PER_SEC + 2).processes
+}
+
+test "collector health moves from waiting to healthy to stale" {
+    let h = CollectorHealth.new()
+    assert h.state(5, NS_PER_SEC) == CollectorState.Waiting
+    h.record(true, 10 * NS_PER_SEC, 2000000)
+    assert h.state(11 * NS_PER_SEC, NS_PER_SEC) == CollectorState.Healthy
+    assert h.state(14 * NS_PER_SEC, NS_PER_SEC) == CollectorState.Stale
+    assert h.last_latency_us == 2000 && h.max_latency_us == 2000
+}
+
+test "rate link and axis formatting" {
+    assert format_rate(1536.0) == "1.5 KiB/s"
+    assert format_link_speed(1201000000) == "1.2 Gbps"
+    assert format_link_speed(100000000) == "100 Mbps"
+    assert format_link_speed(std.u64.MAX) == "Unknown" && format_link_speed(0) == "Unknown"
+    assert interface_type_label(71) == "Wi-Fi" && interface_type_label(9999) == "Type 9999"
+    assert nice_rate_ceiling(0.0) == 1024.0
+    assert nice_rate_ceiling(1500.0) == 2048.0
+    assert nice_rate_ceiling(600.0 * 1024.0) == 1048576.0
+}
+
+test "parked core with a frozen idle counter reads as idle, not fully busy" {
+    // The idle counter did not move although the core did almost no work.
+    match calculate_core_utilization(core(500, 0, 0, 1000), core(500, 5, 5, 2000)) {
+        Metric.Available { value } => {
+            assert near(.Available { value: value.total_pct }, 1.0)
+            assert near(.Available { value: value.idle_pct }, 99.0)
+        }
+        Metric.Unavailable { .. } => assert false
+    }
+    // On the next sample the idle counter catches up by more than the interval.
+    match calculate_core_utilization(core(500, 5, 5, 2000), core(2300, 105, 105, 3000)) {
+        Metric.Available { value } => assert near(.Available { value: value.total_pct }, 20.0)
+        Metric.Unavailable { .. } => assert false
+    }
+}
+
+test "genuinely saturated core still reads as fully busy" {
+    match calculate_core_utilization(core(500, 0, 0, 1000), core(500, 700, 300, 2000)) {
+        Metric.Available { value } => assert value.total_pct == 100.0
+        Metric.Unavailable { .. } => assert false
+    }
+}

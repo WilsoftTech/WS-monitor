@@ -1,0 +1,168 @@
+namespace wilsoft_monitor
+
+// User settings, stored as JSON in %APPDATA%\Wilsoft\System Monitor\settings.json.
+// Values are validated one by one, so a bad field falls back alone. WSM_* environment variables
+// still win for the current run and are never written back.
+
+pub const MIN_PROCESS_REFRESH_MS: u64 = 1000
+pub const MAX_SETTINGS_BYTES: u64 = 65536
+
+@derive(Copy, Eq)
+pub enum ThemeChoice {
+    Dark
+    Light
+}
+
+@derive(Copy, Eq)
+pub struct UserSettings {
+    pub theme: ThemeChoice
+    pub refresh_ms: u64
+    pub process_refresh_ms: u64
+    pub history_seconds: u64
+    pub reduced_motion: bool
+    pub start_page: NavSection
+}
+
+/// On-disk form. Every field is optional so that older and newer files both load.
+@derive(std.Json)
+priv struct SettingsFile {
+    pub theme: str = "dark"
+    pub refresh_ms: u64 = 1000
+    pub process_refresh_ms: u64 = 2000
+    pub history_seconds: u64 = 60
+    pub reduced_motion: bool = false
+    pub start_page: str = "overview"
+}
+
+pub fn default_settings() -> UserSettings {
+    UserSettings {
+        theme: .Dark
+        refresh_ms: DEFAULT_REFRESH_MS
+        process_refresh_ms: 2000
+        history_seconds: 60
+        reduced_motion: false
+        start_page: .Overview
+    }
+}
+
+pub fn normalize_settings(s: UserSettings) -> UserSettings {
+    UserSettings {
+        refresh_ms: std.num.clamp(s.refresh_ms, MIN_REFRESH_MS, MAX_REFRESH_MS)
+        process_refresh_ms: std.num.clamp(s.process_refresh_ms, MIN_PROCESS_REFRESH_MS, MAX_REFRESH_MS)
+        history_seconds: std.num.clamp(s.history_seconds, 30, 3600)
+        ..s
+    }
+}
+
+/// Samples needed to cover the chosen history window at the chosen interval.
+pub fn history_points(s: UserSettings) -> u64 {
+    let n = normalize_settings(s)
+    std.num.clamp((n.history_seconds * 1000 + n.refresh_ms - 1) / n.refresh_ms, MIN_HISTORY_CAPACITY, MAX_HISTORY_CAPACITY)
+}
+
+/// Parses settings text. Unknown names keep the default; `.None` means the JSON is malformed.
+pub fn parse_settings(text: str) -> Option<UserSettings> {
+    let f = std.json.decode<SettingsFile>(text) catch {
+        std.json.Bad { .. } => return .None
+    }
+    .Some(normalize_settings(UserSettings {
+        theme: if f.theme == "light" { .Light } else { .Dark }
+        refresh_ms: f.refresh_ms
+        process_refresh_ms: f.process_refresh_ms
+        history_seconds: f.history_seconds
+        reduced_motion: f.reduced_motion
+        start_page: nav_from_name(f.start_page) ?? NavSection.Overview
+    }))
+}
+
+pub fn render_settings(s: UserSettings) -> str {
+    std.json.encode(SettingsFile {
+        theme: if s.theme == ThemeChoice.Light { "light" } else { "dark" }
+        refresh_ms: s.refresh_ms
+        process_refresh_ms: s.process_refresh_ms
+        history_seconds: s.history_seconds
+        reduced_motion: s.reduced_motion
+        start_page: nav_name(s.start_page)
+    })
+}
+
+/// Where loaded settings came from, shown on the Settings page.
+@derive(Copy, Eq)
+pub enum SettingsStatus {
+    Defaults
+    Loaded
+    Malformed
+    Saved
+    SaveFailed
+    NoFolder
+}
+
+pub fn settings_status_label(s: SettingsStatus) -> str {
+    match s {
+        SettingsStatus.Defaults => "Using defaults. Nothing saved yet."
+        SettingsStatus.Loaded => "Loaded from your saved settings."
+        SettingsStatus.Malformed => "The saved settings file could not be read, so defaults are in use. Changing a setting replaces it."
+        SettingsStatus.Saved => "Saved."
+        SettingsStatus.SaveFailed => "Could not save. Changes apply until you close the app."
+        SettingsStatus.NoFolder => "No settings folder found. Changes apply until you close the app."
+    }
+}
+
+pub fn settings_dir() -> Option<str> needs { std.sys.Env } {
+    let .Some(root) = std.sys.Env.var("APPDATA") else { return .None }
+    if root.is_empty() { .None } else { .Some(std.path.join(std.path.join(root, "Wilsoft"), "System Monitor")) }
+}
+
+pub fn load_settings(dir: Option<str>) -> (UserSettings, SettingsStatus) needs { std.sys.Fs } {
+    let .Some(d) = dir else { return (default_settings(), .NoFolder) }
+    let path = std.path.join(d, "settings.json")
+    let found = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => return (default_settings(), .Malformed)
+    }
+    if !found {
+        return (default_settings(), .Defaults)
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_SETTINGS_BYTES) catch {
+        std.sys.IoError { .. } => return (default_settings(), .Malformed)
+    }
+    let text = bytes.to_str() catch {
+        std.Malformed { .. } => return (default_settings(), .Malformed)
+    }
+    match parse_settings(text) {
+        .Some(s) => (s, .Loaded)
+        .None => (default_settings(), .Malformed)
+    }
+}
+
+/// Writes atomically, so a crash never leaves a half-written file.
+pub fn save_settings(dir: Option<str>, s: UserSettings) -> SettingsStatus needs { std.sys.Fs } {
+    let .Some(d) = dir else { return .NoFolder }
+    try {
+        std.sys.Fs.make_dir_all(d)?
+        std.sys.Fs.write_atomic(std.path.join(d, "settings.json"), std.bytes.of_str(render_settings(s)))?
+        SettingsStatus.Saved
+    } catch {
+        std.sys.IoError { .. } => SettingsStatus.SaveFailed
+    }
+}
+
+/// Which settings a WSM_* environment variable fixes for this run.
+@derive(Copy, Eq)
+pub struct EnvOverrides {
+    pub refresh: bool
+    pub history: bool
+}
+
+pub fn env_overrides() -> EnvOverrides needs { std.sys.Env } {
+    EnvOverrides { refresh: std.sys.Env.var("WSM_REFRESH_MS") is .Some(_), history: std.sys.Env.var("WSM_HISTORY_POINTS") is .Some(_) }
+}
+
+/// Applies saved settings to the base configuration. An explicit WSM_* variable takes priority.
+pub fn apply_settings(cfg: MonitorConfig, s: UserSettings, env: EnvOverrides) -> MonitorConfig {
+    let refresh = if env.refresh { cfg.refresh_interval_ms } else { s.refresh_ms }
+    normalize_config(MonitorConfig {
+        refresh_interval_ms: refresh
+        history_capacity: if env.history { cfg.history_capacity } else { history_points(UserSettings { refresh_ms: refresh, ..s }) }
+        ..cfg
+    })
+}

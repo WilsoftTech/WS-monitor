@@ -1,334 +1,86 @@
 namespace wilsoft_monitor
 
-@derive(Copy, Eq)
-pub enum NavSection {
-    Overview
-    Hardware
-    About
-}
-
-/// Top-level native UI renderer for Wilsoft System Monitor.
+/// Top-level renderer: sidebar plus the active page.
 pub fn draw_monitor(state: AppState, mut v: ui.View<AppMsg>) {
-    let root_style = v.style(style_root())
-    v.row("root", ui.Box { style: root_style, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-        draw_sidebar(state, mut v)
-        draw_content(state, mut v)
+    let p = palette(state.settings.theme)
+    let root = v.style(ui.Style.plain().with_bg(p.bg))
+    v.row("root", ui.Box { style: root, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        if state.profile == ProfileMode.Minimal {
+            note(p, mut v, "minimal", "Minimal window for memory profiling")
+        } else {
+            draw_sidebar(state, p, mut v)
+            draw_content(state, p, mut v)
+        }
     }
 }
 
-priv fn draw_sidebar(state: AppState, mut v: ui.View<AppMsg>) {
-    let sb_style = v.style(style_sidebar())
-    let brand_style = v.style(style_text(15.0, ui.FACE_BOLD, color_text_primary()))
-    let brand_sub = v.style(style_text(11.0, ui.FACE_MEDIUM, color_accent_soft()))
-    let section_lbl = v.style(style_text(10.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let env_card = v.style(style_elevated_card())
-    let env_title = v.style(style_text(10.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let env_val = v.style(style_text(11.5, ui.FACE_MEDIUM, color_text_primary()))
-    let host_val = v.style(style_mono_text(11.0, color_text_secondary(), false))
-    let divider_st = v.style(ui.Style.plain().with_bg(color_border()))
-
-    v.col("sidebar", ui.Box { style: sb_style, w: .Fixed { pt: SIDEBAR_WIDTH }, h: .Fill, gap: 16.0 }) { mut v =>
-        // Brand block (no substitute logo rendered until official asset is supplied).
+priv fn draw_sidebar(state: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let tall = v.height() >= 640.0
+    let side = v.style(ui.Style.plain().with_bg(p.surface).with_border(1.0, p.border).with_pad_xy(16.0, 16.0))
+    let brand = v.style(style_text(15.0, ui.FACE_BOLD, p.text))
+    let sub = v.style(style_text(11.0, ui.FACE_MEDIUM, p.accent_soft))
+    v.col("sidebar", ui.Box { style: side, w: .Fixed { pt: SIDEBAR_WIDTH }, h: .Fill, gap: 14.0 }) { mut v =>
+        // Typographic branding only: no substitute logo until the official asset is supplied.
         v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("brand_name", "Wilsoft", brand_style)
-            v.text("brand_sub", "SYSTEM MONITOR", brand_sub)
+            v.text("name", "Wilsoft", brand)
+            v.text("sub", "SYSTEM MONITOR", sub)
         }
-
-        v.rect("sb_div", ui.Box { style: divider_st, w: .Fill, h: .Fixed { pt: 1.0 } })
-
-        // Navigation links
-        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            v.text("nav_hdr", "MONITORING", section_lbl)
-            draw_nav_button(mut v, "nav_overview", "System Overview", state.active_nav == NavSection.Overview, AppMsg.SelectNav { section: .Overview })
-            draw_nav_button(mut v, "nav_hardware", "Hardware Info", state.active_nav == NavSection.Hardware, AppMsg.SelectNav { section: .Hardware })
-            draw_nav_button(mut v, "nav_about", "Runtime & Build", state.active_nav == NavSection.About, AppMsg.SelectNav { section: .About })
+        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            for n in NAV_SECTIONS { draw_nav_button(p, mut v, n, state.active_nav == n) }
         }
-
-        v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
-
-        // Host environment indicator
-        v.col("env_box", ui.Box { style: env_card, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            v.text("env_hdr", "ENVIRONMENT", env_title)
-            v.text("env_lbl", host_environment_label(state.snapshot.host.environment), env_val)
-            v.text("env_host", state.snapshot.host.hostname, host_val)
+        if tall {
+            v.spacer("grow", .Fixed { pt: 1.0 }, .Fill)
+            let box = v.style(style_raised(p, p.border, 12.0, 10.0))
+            let host = v.style(style_mono(11.0, p.muted))
+            let env = v.style(style_text(11.5, ui.FACE_MEDIUM, p.text))
+            v.col("env", ui.Box { style: box, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("label", host_environment_label(state.snapshot.host.environment), env)
+                v.text("host", state.snapshot.host.hostname, host)
+            }
         }
     }
 }
 
-priv fn draw_nav_button(mut v: ui.View<AppMsg>, key: str, label: str, active: bool, move msg: AppMsg) {
-    let box_style = v.style(style_nav_item(active))
-    let txt_color = if active { color_text_primary() } else { color_text_secondary() }
-    let txt_face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-    let txt_style = v.style(style_text(13.0, txt_face, txt_color))
-    let dot_color = if active { color_accent() } else { color_border() }
-    let dot_style = v.style(ui.Style.plain().with_bg(dot_color).with_radius(RADIUS_PILL))
-
-    v.row(key, ui.Box { style: box_style, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        v.rect("${key}_dot", ui.Box { style: dot_style, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-        v.text("${key}_txt", label, txt_style)
-        v.on_click(move msg)
+priv fn draw_nav_button(p: Palette, mut v: ui.View<AppMsg>, n: NavSection, active: bool) {
+    let base = ui.Style.plain().with_radius(RADIUS_CONTROL).with_pad_xy(12.0, 7.0)
+    let box = v.style(if active { base.with_bg(p.elevated).with_border(1.0, p.accent) } else { base.with_hover_bg(p.elevated) })
+    let txt = v.style(style_text(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, if active { p.text } else { p.muted }))
+    v.row(nav_name(n), ui.Box { style: box, w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.on_click(AppMsg.SelectNav { section: n })
+        v.text("label", nav_label(n), txt)
     }
 }
 
-priv fn draw_content(state: AppState, mut v: ui.View<AppMsg>) {
-    v.scroll("content_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 18.0, pad: ui.Insets.all(PAGE_PAD) }) { mut v =>
-            draw_header(state, mut v)
+priv fn draw_content(state: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let l = page_layout(v.width())
+    // A scroll key per page gives each page its own scroll position.
+    v.scroll("scroll_${nav_name(state.active_nav)}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP, pad: ui.Insets.all(PAGE_PAD) }) { mut v =>
+            draw_header(state, p, mut v)
             match state.active_nav {
-                NavSection.Overview => draw_overview(state, mut v)
-                NavSection.Hardware => draw_hardware_page(state, mut v)
-                NavSection.About => draw_about_page(state, mut v)
+                NavSection.Overview => draw_overview(state, p, l, mut v)
+                NavSection.Cpu => draw_cpu_page(state, p, l, mut v)
+                NavSection.Memory => draw_memory_page(state, p, l, mut v)
+                NavSection.Storage => draw_storage_page(state, p, l, mut v)
+                NavSection.Network => draw_network_page(state, p, l, mut v)
+                NavSection.Processes => draw_process_page(state, p, l, mut v)
+                NavSection.Gpu => draw_gpu_page(state, p, l, mut v)
+                NavSection.Hardware => draw_hardware_page(state, p, l, mut v)
+                NavSection.Settings => draw_settings_page(state, p, l, mut v)
+                NavSection.About => draw_about_page(state, p, l, mut v)
             }
         }
     }
 }
 
-priv fn draw_header(state: AppState, mut v: ui.View<AppMsg>) {
-    let heading_text = match state.active_nav {
-        NavSection.Overview => "System Overview"
-        NavSection.Hardware => "Hardware Information"
-        NavSection.About => "Runtime & Build"
-    }
-    let h1_st = v.style(style_text(22.0, ui.FACE_BOLD, color_text_primary()))
-    let sub_st = v.style(style_text(12.5, ui.FACE_REGULAR, color_text_secondary()))
-    let s_col = status_color(state.snapshot.status)
-    let pill_st = v.style(
-        ui.Style.plain()
-            .with_bg(color_elevated())
-            .with_border(1.0, s_col)
-            .with_radius(RADIUS_PILL)
-            .with_pad_xy(12.0, 6.0)
-    )
-    let dot_st = v.style(ui.Style.plain().with_bg(s_col).with_radius(RADIUS_PILL))
-    let status_txt_st = v.style(style_mono_text(11.0, s_col, false))
-    let refresh_btn_st = v.style(
-        ui.Style.plain()
-            .with_bg(color_elevated())
-            .with_hover_bg(color_accent())
-            .with_border(1.0, color_border())
-            .with_radius(RADIUS_CONTROL)
-            .with_pad_xy(12.0, 6.0)
-    )
-    let refresh_txt_st = v.style(style_text(12.0, ui.FACE_MEDIUM, color_text_primary()))
-
-    v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.col("hdr_titles", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-            v.text("hdr_h1", heading_text, h1_st)
-            v.text(
-                "hdr_sub",
-                "Wilsoft System Monitor  |  Refresh: ${state.config.refresh_interval_ms} ms  |  Sample #${state.snapshot.sequence}",
-                sub_st
-            )
+priv fn draw_header(state: AppState, p: Palette, mut v: ui.View<AppMsg>) {
+    let title = v.style(style_text(22.0, ui.FACE_BOLD, p.text))
+    v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("titles", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("title", nav_label(state.active_nav), title)
+            v.describe_heading()
         }
-        v.row("hdr_actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            v.row("refresh_btn", ui.Box { style: refresh_btn_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
-                v.text("refresh_lbl", "Refresh Now", refresh_txt_st)
-                v.on_click(AppMsg.ManualRefresh)
-            }
-            v.row("status_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.rect("status_dot", ui.Box { style: dot_st, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
-                v.text("status_lbl", monitor_status_label(state.snapshot.status), status_txt_st)
-            }
-        }
-    }
-}
-
-priv fn draw_overview(state: AppState, mut v: ui.View<AppMsg>) {
-    let snap = state.snapshot
-
-    // Warning banner if any metric is degraded or errored.
-    if !snap.warning_message.is_empty() {
-        let warn_box = v.style(
-            ui.Style.plain()
-                .with_bg(color_elevated())
-                .with_border(1.0, color_warning())
-                .with_radius(RADIUS_CONTROL)
-                .with_pad_xy(14.0, 10.0)
-        )
-        let warn_txt = v.style(style_text(12.0, ui.FACE_MEDIUM, color_warning()))
-        v.row("warn_bar", ui.Box { style: warn_box, w: .Fill, h: .Hug }) { mut v =>
-            v.text("warn_txt", snap.warning_message, warn_txt)
-        }
-    }
-
-    // Row 1: Live CPU & Memory utilization cards.
-    v.row("kpi_row", ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP }) { mut v =>
-        draw_cpu_card(snap, mut v)
-        draw_memory_card(snap, mut v)
-    }
-
-    // Row 2: System Uptime & Collection Telemetry.
-    v.row("secondary_row", ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP }) { mut v =>
-        draw_uptime_card(snap, mut v)
-        draw_latency_card(state, mut v)
-    }
-
-    // Row 3: Hardware Information Card.
-    draw_hardware_card(snap.host, mut v)
-}
-
-priv fn draw_cpu_card(snap: SystemSnapshot, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let bar_color = health_color(snap.cpu_health)
-    let kpi_st = v.style(style_mono_text(34.0, color_text_primary(), true))
-    let meta_st = v.style(style_mono_text(12.0, color_text_secondary(), true))
-
-    let (value_text, sub_text, pct_ratio): (str, str, f64) = match snap.cpu_utilization {
-        Metric.Available { value } => (
-            format_percent(value.total_pct),
-            "User ${format_percent(value.user_pct)}   Kernel ${format_percent(value.kernel_pct)}   Idle ${format_percent(value.idle_pct)}",
-            value.total_pct / 100.0
-        )
-        Metric.Unavailable { reason } => (
-            "--",
-            unavailable_reason_label(reason),
-            0.0
-        )
-    }
-
-    v.col("cpu_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-        v.text("cpu_hdr", "CPU UTILIZATION", title_st)
-        v.text("cpu_kpi", value_text, kpi_st)
-        draw_progress_bar(mut v, "cpu_bar", pct_ratio, bar_color)
-        v.text("cpu_sub", sub_text, meta_st)
-    }
-}
-
-priv fn draw_memory_card(snap: SystemSnapshot, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let bar_color = if snap.memory_health == HealthLevel.Nominal {
-        color_accent_soft()
-    } else {
-        health_color(snap.memory_health)
-    }
-    let kpi_st = v.style(style_mono_text(34.0, color_text_primary(), true))
-    let meta_st = v.style(style_mono_text(12.0, color_text_secondary(), true))
-
-    let (value_text, sub_text, pct_ratio): (str, str, f64) = match snap.memory {
-        Metric.Available { value } => (
-            format_percent(value.used_pct),
-            "Used ${format_bytes_iec(value.used_bytes)} / ${format_bytes_iec(value.total_bytes)}  (Free ${format_bytes_iec(value.available_bytes)})",
-            value.used_pct / 100.0
-        )
-        Metric.Unavailable { reason } => (
-            "--",
-            unavailable_reason_label(reason),
-            0.0
-        )
-    }
-
-    v.col("mem_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-        v.text("mem_hdr", "MEMORY UTILIZATION", title_st)
-        v.text("mem_kpi", value_text, kpi_st)
-        draw_progress_bar(mut v, "mem_bar", pct_ratio, bar_color)
-        v.text("mem_sub", sub_text, meta_st)
-    }
-}
-
-priv fn draw_progress_bar(mut v: ui.View<AppMsg>, key: str, ratio_raw: f64, fill_color: ui.Color) {
-    let clamped = if ratio_raw < 0.0 {
-        0.0
-    } else if ratio_raw > 1.0 {
-        1.0
-    } else {
-        ratio_raw
-    }
-    let track_st = v.style(ui.Style.plain().with_bg(color_track()).with_radius(RADIUS_PILL))
-    let fill_st = v.style(ui.Style.plain().with_bg(fill_color).with_radius(RADIUS_PILL))
-    let total_w: f32 = 340.0
-    let fill_w: f32 = (total_w.to_f64() * clamped).to_f32()
-    let clamped_w: f32 = if fill_w < 2.0 && clamped > 0.0 { 2.0 } else { fill_w }
-
-    v.row("${key}_track", ui.Box { style: track_st, w: .Fixed { pt: total_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
-        if clamped_w > 0.0 {
-            v.rect("${key}_fill", ui.Box { style: fill_st, w: .Fixed { pt: clamped_w }, h: .Fixed { pt: 8.0 } })
-        }
-    }
-}
-
-priv fn draw_uptime_card(snap: SystemSnapshot, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let kpi_st = v.style(style_mono_text(26.0, color_text_primary(), true))
-    let sub_st = v.style(style_text(12.0, ui.FACE_REGULAR, color_text_secondary()))
-
-    let (up_txt, sub_txt) = match snap.uptime_seconds {
-        Metric.Available { value } => (format_uptime(value), "Since last OS boot (GetTickCount64)")
-        Metric.Unavailable { reason } => ("--", unavailable_reason_label(reason))
-    }
-
-    v.col("uptime_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-        v.text("up_hdr", "SYSTEM UPTIME", title_st)
-        v.text("up_val", up_txt, kpi_st)
-        v.text("up_sub", sub_txt, sub_st)
-    }
-}
-
-priv fn draw_latency_card(state: AppState, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let kpi_st = v.style(style_mono_text(26.0, color_accent_soft(), true))
-    let sub_st = v.style(style_text(12.0, ui.FACE_REGULAR, color_text_secondary()))
-
-    let rss_text = match std.perf.rss_bytes() {
-        Option.Some(bytes) => "Process RSS: ${format_bytes_iec(bytes)}"
-        Option.None => "Process RSS: Unavailable"
-    }
-
-    v.col("lat_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-        v.text("lat_hdr", "COLLECTOR LATENCY", title_st)
-        v.text("lat_val", "${state.snapshot.collection_latency_us} us", kpi_st)
-        v.text("lat_sub", rss_text, sub_st)
-    }
-}
-
-priv fn draw_hardware_card(host: HostInfo, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-    let procs_txt = match host.logical_processors {
-        Metric.Available { value } => "$value logical processors"
-        Metric.Unavailable { reason } => unavailable_reason_label(reason)
-    }
-
-    v.col("hw_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        v.text("hw_hdr", "HARDWARE & OPERATING SYSTEM", title_st)
-        draw_kv_row(mut v, "hw_os", "Operating System", "${host.os_name} ${host.os_version} (Build ${host.os_build})")
-        draw_kv_row(mut v, "hw_env", "Host Environment", host_environment_label(host.environment))
-        draw_kv_row(mut v, "hw_host", "Hostname", host.hostname)
-        draw_kv_row(mut v, "hw_arch", "Architecture", host.architecture)
-        draw_kv_row(mut v, "hw_cpu", "Processor", host.cpu_model)
-        draw_kv_row(mut v, "hw_cores", "Logical CPUs", procs_txt)
-    }
-}
-
-priv fn draw_hardware_page(state: AppState, mut v: ui.View<AppMsg>) {
-    draw_hardware_card(state.snapshot.host, mut v)
-}
-
-priv fn draw_about_page(state: AppState, mut v: ui.View<AppMsg>) {
-    let card_st = v.style(style_card())
-    let title_st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, color_text_secondary()))
-
-    v.col("about_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        v.text("about_hdr", "WILSOFT SYSTEM MONITOR — PHASE 01", title_st)
-        draw_kv_row(mut v, "ab_lang", "Implementation", "Blood 0.0.29 (native executable)")
-        draw_kv_row(mut v, "ab_ui", "UI Engine", "Official Blood pkg/ui + pkg/ui/app + pkg/motion")
-        draw_kv_row(mut v, "ab_coll", "Telemetry Backend", "Win32 API (kernel32.dll, advapi32.dll)")
-        draw_kv_row(mut v, "ab_int", "Refresh Cadence", "${state.config.refresh_interval_ms} ms")
-        draw_kv_row(mut v, "ab_samples", "Samples Collected", "${state.snapshot.sample_count}")
-        draw_kv_row(mut v, "ab_warn", "Alert Thresholds", "Warn ${format_percent(state.config.cpu_warn_pct)} / Crit ${format_percent(state.config.cpu_crit_pct)}")
-    }
-}
-
-priv fn draw_kv_row(mut v: ui.View<AppMsg>, key: str, label: str, value: str) {
-    let lbl_st = v.style(style_text(12.5, ui.FACE_MEDIUM, color_text_secondary()))
-    let val_st = v.style(style_mono_text(12.5, color_text_primary(), false))
-    let row_st = v.style(style_elevated_card())
-
-    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 16.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.text("${key}_k", label, lbl_st)
-        v.text("${key}_v", value, val_st)
+        action_button(p, mut v, "refresh", "Refresh", "Read every collector now", true, .ManualRefresh)
+        status_chip(p, mut v, "status", monitor_status_label(state.snapshot.status), status_color(p, state.snapshot.status))
     }
 }

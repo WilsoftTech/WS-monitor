@@ -301,7 +301,7 @@ priv fn build_warning_message(cpu: Metric<CpuUtilization>, mem: Metric<MemoryMet
     std.text.join(parts, " | ")
 }
 
-priv fn clamp_percent(v: f64) -> f64 {
+pub fn clamp_percent(v: f64) -> f64 {
     if v != v {
         0.0
     } else if v < 0.0 {
@@ -310,5 +310,20 @@ priv fn clamp_percent(v: f64) -> f64 {
         100.0
     } else {
         v
+    }
+}
+
+/// The single percentage shown for a utilization reading.
+pub fn cpu_total(m: Metric<CpuUtilization>) -> Metric<f64> {
+    match m {
+        Metric.Available { value } => .Available { value: value.total_pct }
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
+    }
+}
+
+pub fn memory_used(m: Metric<MemoryMetrics>) -> Metric<f64> {
+    match m {
+        Metric.Available { value } => .Available { value: value.used_pct }
+        Metric.Unavailable { reason } => .Unavailable { reason: reason }
     }
 }

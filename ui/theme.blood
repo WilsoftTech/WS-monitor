@@ -23,143 +23,111 @@ pub const CARD_PAD: f32 = 20.0
 pub const PAGE_PAD: f32 = 24.0
 pub const GRID_GAP: f32 = 16.0
 
-pub fn color_bg() -> ui.Color {
-    ui.Color.from_rgb(COLOR_BG, 1.0)
+/// Every colour a page may use, resolved once per frame from the theme setting.
+pub struct Palette {
+    pub tokens: ui.tokens.Theme
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub elevated: ui.Color
+    pub border: ui.Color
+    pub accent: ui.Color
+    pub accent_soft: ui.Color
+    pub success: ui.Color
+    pub warning: ui.Color
+    pub critical: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub track: ui.Color
 }
 
-pub fn color_surface() -> ui.Color {
-    ui.Color.from_rgb(COLOR_SURFACE, 1.0)
+priv fn rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
 }
 
-pub fn color_elevated() -> ui.Color {
-    ui.Color.from_rgb(COLOR_ELEVATED, 1.0)
-}
-
-pub fn color_border() -> ui.Color {
-    ui.Color.from_rgb(COLOR_BORDER, 1.0)
-}
-
-pub fn color_accent() -> ui.Color {
-    ui.Color.from_rgb(COLOR_ACCENT, 1.0)
-}
-
-pub fn color_accent_soft() -> ui.Color {
-    ui.Color.from_rgb(COLOR_ACCENT_SOFT, 1.0)
-}
-
-pub fn color_success() -> ui.Color {
-    ui.Color.from_rgb(COLOR_SUCCESS, 1.0)
-}
-
-pub fn color_warning() -> ui.Color {
-    ui.Color.from_rgb(COLOR_WARNING, 1.0)
-}
-
-pub fn color_critical() -> ui.Color {
-    ui.Color.from_rgb(COLOR_CRITICAL, 1.0)
-}
-
-pub fn color_text_primary() -> ui.Color {
-    ui.Color.from_rgb(COLOR_TEXT_PRIMARY, 1.0)
-}
-
-pub fn color_text_secondary() -> ui.Color {
-    ui.Color.from_rgb(COLOR_TEXT_SECONDARY, 1.0)
-}
-
-pub fn color_track() -> ui.Color {
-    ui.Color.from_rgb(COLOR_TRACK, 1.0)
-}
-
-pub fn health_color(level: HealthLevel) -> ui.Color {
-    match level {
-        HealthLevel.Nominal => color_success()
-        HealthLevel.Elevated => color_warning()
-        HealthLevel.Critical => color_critical()
-        HealthLevel.Unavailable => color_text_secondary()
+pub fn palette(theme: ThemeChoice) -> Palette {
+    match theme {
+        ThemeChoice.Dark => Palette {
+            tokens: .Dark
+            bg: rgb(COLOR_BG)
+            surface: rgb(COLOR_SURFACE)
+            elevated: rgb(COLOR_ELEVATED)
+            border: rgb(COLOR_BORDER)
+            accent: rgb(COLOR_ACCENT)
+            accent_soft: rgb(COLOR_ACCENT_SOFT)
+            success: rgb(COLOR_SUCCESS)
+            warning: rgb(COLOR_WARNING)
+            critical: rgb(COLOR_CRITICAL)
+            text: rgb(COLOR_TEXT_PRIMARY)
+            muted: rgb(COLOR_TEXT_SECONDARY)
+            track: rgb(COLOR_TRACK)
+        }
+        // Darker accents than the dark theme so that text keeps at least 4.5:1 contrast on white.
+        ThemeChoice.Light => Palette {
+            tokens: .Light
+            bg: rgb(0xF1F5F9)
+            surface: rgb(0xFFFFFF)
+            elevated: rgb(0xE8EEF7)
+            border: rgb(0xCBD5E1)
+            accent: rgb(COLOR_ACCENT)
+            accent_soft: rgb(0x1D4ED8)
+            success: rgb(0x15803D)
+            warning: rgb(0xB45309)
+            critical: rgb(0xDC2626)
+            text: rgb(0x0F172A)
+            muted: rgb(0x475569)
+            track: rgb(0xCBD5E1)
+        }
     }
 }
 
-pub fn status_color(status: MonitorStatus) -> ui.Color {
+pub fn health_color(p: Palette, level: HealthLevel) -> ui.Color {
+    match level {
+        HealthLevel.Nominal => p.success
+        HealthLevel.Elevated => p.warning
+        HealthLevel.Critical => p.critical
+        HealthLevel.Unavailable => p.muted
+    }
+}
+
+pub fn status_color(p: Palette, status: MonitorStatus) -> ui.Color {
     match status {
-        MonitorStatus.Initializing => color_accent_soft()
-        MonitorStatus.Active => color_success()
-        MonitorStatus.Degraded => color_warning()
-        MonitorStatus.Error => color_critical()
+        MonitorStatus.Initializing => p.accent_soft
+        MonitorStatus.Active => p.success
+        MonitorStatus.Degraded => p.warning
+        MonitorStatus.Error => p.critical
+    }
+}
+
+pub fn collector_color(p: Palette, s: CollectorState) -> ui.Color {
+    match s {
+        CollectorState.Waiting => p.accent_soft
+        CollectorState.Healthy => p.success
+        CollectorState.Stale => p.warning
+        CollectorState.Failing => p.critical
     }
 }
 
 pub fn font_ui(size_pt: f32, face: u8) -> ui.Font {
-    ui.Font {
-        scale: 1.0
-        face: face
-        size_pt: size_pt
-        explicit_face: true
-        tabular_digits: false
-    }
+    ui.Font { scale: 1.0, face: face, size_pt: size_pt, explicit_face: true, tabular_digits: false }
 }
 
-pub fn font_mono(size_pt: f32, tabular: bool) -> ui.Font {
-    let face = if tabular { ui.FACE_TABULAR_MONO } else { ui.FACE_MONO }
-    ui.Font {
-        scale: 1.0
-        face: face
-        size_pt: size_pt
-        explicit_face: true
-        tabular_digits: tabular
-    }
-}
-
-pub fn style_root() -> ui.Style {
-    ui.Style.plain().with_bg(color_bg())
-}
-
-pub fn style_sidebar() -> ui.Style {
-    ui.Style.plain()
-        .with_bg(color_surface())
-        .with_border(1.0, color_border())
-        .with_pad_xy(16.0, 20.0)
-}
-
-pub fn style_card() -> ui.Style {
-    ui.Style.plain()
-        .with_bg(color_surface())
-        .with_border(1.0, color_border())
-        .with_radius(RADIUS_CARD)
-        .with_pad_all(CARD_PAD)
-}
-
-pub fn style_elevated_card() -> ui.Style {
-    ui.Style.plain()
-        .with_bg(color_elevated())
-        .with_border(1.0, color_border())
-        .with_radius(RADIUS_CONTROL)
-        .with_pad_xy(12.0, 10.0)
-}
-
-pub fn style_nav_item(active: bool) -> ui.Style {
-    if active {
-        ui.Style.plain()
-            .with_bg(color_elevated())
-            .with_border(1.0, color_accent())
-            .with_radius(RADIUS_CONTROL)
-            .with_pad_xy(12.0, 10.0)
-    } else {
-        ui.Style.plain()
-            .with_hover_bg(color_elevated())
-            .with_radius(RADIUS_CONTROL)
-            .with_pad_xy(12.0, 10.0)
-    }
+pub fn font_mono(size_pt: f32) -> ui.Font {
+    ui.Font { scale: 1.0, face: ui.FACE_TABULAR_MONO, size_pt: size_pt, explicit_face: true, tabular_digits: true }
 }
 
 pub fn style_text(size_pt: f32, face: u8, color: ui.Color) -> ui.Style {
-    ui.Style.plain()
-        .with_color(color)
-        .with_font(font_ui(size_pt, face))
+    ui.Style.plain().with_color(color).with_font(font_ui(size_pt, face))
 }
 
-pub fn style_mono_text(size_pt: f32, color: ui.Color, tabular: bool) -> ui.Style {
-    ui.Style.plain()
-        .with_color(color)
-        .with_font(font_mono(size_pt, tabular))
+pub fn style_mono(size_pt: f32, color: ui.Color) -> ui.Style {
+    ui.Style.plain().with_color(color).with_font(font_mono(size_pt))
+}
+
+pub fn style_card(p: Palette) -> ui.Style {
+    ui.Style.plain().with_bg(p.surface).with_border(1.0, p.border).with_radius(RADIUS_CARD).with_pad_all(CARD_PAD)
+}
+
+/// Small raised surface: chips, rows and buttons.
+pub fn style_raised(p: Palette, border: ui.Color, pad_x: f32, pad_y: f32) -> ui.Style {
+    ui.Style.plain().with_bg(p.elevated).with_border(1.0, border).with_radius(RADIUS_CONTROL).with_pad_xy(pad_x, pad_y)
 }

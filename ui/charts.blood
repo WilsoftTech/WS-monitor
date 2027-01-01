@@ -1,0 +1,138 @@
+namespace wilsoft_monitor
+
+// Line charts drawn with `View.canvas_static`. A canvas holds at most 256 strokes, so a chart
+// keeps to two series of `MAX_CHART_POINTS` and long windows are bucketed by their peak value.
+
+pub const MAX_CHART_POINTS: u64 = 120
+pub const CHART_HEIGHT: f32 = 132.0
+priv const AXIS_WIDTH: f32 = 74.0
+
+/// Point `i` of `count`, as the highest sample in its bucket. `.None` when the bucket is a gap.
+pub fn bucket_peak(s: TimeSeries, i: u64, count: u64) -> Option<f64> {
+    // Right-align: until the ring fills, the oldest buckets are empty.
+    let pad = s.capacity - s.len()
+    let from = i * s.capacity / count
+    let to = (i + 1) * s.capacity / count
+    let best: Option<f64> = .None
+    for slot in from..to {
+        if slot < pad { continue }
+        if s.at(slot - pad) is .Some(x) {
+            best = .Some(std.num.max(best ?? 0.0, x))
+        }
+    }
+    best
+}
+
+priv fn paint_series(mut c: ui.canvas.Ctx, s: TimeSeries, top: f64, size: ui.Size, ink: ui.Color) {
+    let n = std.num.min(s.capacity, MAX_CHART_POINTS)
+    if n < 2 || top <= 0.0 { return }
+    let st = ui.canvas.StrokeStyle { width: 1.75, ..ui.canvas.StrokeStyle.plain(ink) }
+    let step = size.w / (n - 1).to_f32()
+    let prev: Option<ui.canvas.Pt> = .None
+    let joined = true
+    for i in 0..n {
+        let point: Option<ui.canvas.Pt> = match bucket_peak(s, i, n) {
+            .Some(x) => .Some(ui.canvas.Pt.new(step * i.to_f32(), size.h - 1.0 - (std.num.min(x / top, 1.0).to_f32() * (size.h - 2.0))))
+            .None => .None
+        }
+        match point {
+            .Some(b) => {
+                if prev is .Some(a) {
+                    c.line(a, b, st)
+                    joined = true
+                } else {
+                    joined = false
+                }
+            }
+            .None => {
+                // A lone sample between two gaps still deserves a mark.
+                if !joined && prev is .Some(a) { c.line(a, ui.canvas.Pt.new(a.x + 1.5, a.y), st) }
+                joined = true
+            }
+        }
+        prev = point
+    }
+}
+
+priv fn paint_grid(p: Palette, mut c: ui.canvas.Ctx, size: ui.Size) {
+    let st = ui.canvas.StrokeStyle { width: 1.0, ..ui.canvas.StrokeStyle.plain(p.border) }
+    for i in 0..3u64 {
+        let y = 0.5 + (size.h - 1.0) * i.to_f32() / 2.0
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(size.w, y), st)
+    }
+}
+
+/// "60 seconds", "5 minutes": the time the chart actually spans.
+pub fn window_label(points: u64, interval_ms: u64) -> str {
+    let secs = (points * interval_ms + 500) / 1000
+    if secs >= 120 && secs % 60 == 0 { "${secs / 60} minutes ago" } else { "$secs seconds ago" }
+}
+
+@derive(Copy)
+pub struct ChartSpec {
+    pub card_width: f32
+    pub interval_ms: u64
+    pub top: f64
+    pub percent: bool
+}
+
+priv fn axis_text(spec: ChartSpec, value: f64) -> str {
+    if spec.percent { "${std.text.fmt_f64_fixed(value, 0)}%" } else { format_rate(value) }
+}
+
+/// The chart body: axis labels, grid and lines, sized from the card's live width.
+priv fn chart_body(p: Palette, mut v: ui.View<AppMsg>, spec: ChartSpec, points: u64, paint: |mut ui.canvas.Ctx, ui.Size| -> ()) {
+    let lbl = v.style(style_mono(10.0, p.muted))
+    let plot = ui.Size { w: std.num.max(spec.card_width - CARD_PAD * 2.0 - 2.0 - AXIS_WIDTH, 60.0), h: CHART_HEIGHT }
+    v.row("plot", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("axis", ui.Box { w: .Fixed { pt: AXIS_WIDTH }, h: .Fixed { pt: CHART_HEIGHT }, justify: .SpaceBetween }) { mut v =>
+            v.text("top", axis_text(spec, spec.top), lbl)
+            v.text("mid", axis_text(spec, spec.top / 2.0), lbl)
+            v.text("zero", if spec.percent { "0%" } else { "0" }, lbl)
+        }
+        v.canvas_static("canvas", plot) { mut c =>
+            paint_grid(p, mut c, plot)
+            paint(mut c, plot)
+        }
+    }
+    v.row("time", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, pad: ui.Insets { left: AXIS_WIDTH, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.text("from", window_label(points, spec.interval_ms), lbl)
+        v.text("to", "now", lbl)
+    }
+}
+
+pub fn percent_chart(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, s: TimeSeries, ink: ui.Color, card_width: f32, interval_ms: u64) {
+    let spec = ChartSpec { card_width: card_width, interval_ms: interval_ms, top: 100.0, percent: true }
+    card(p, mut v, key, title) { mut v =>
+        chart_body(p, mut v, spec, s.capacity) { mut c, size => paint_series(mut c, s, 100.0, size, ink) }
+    }
+}
+
+/// Two throughput lines on one shared scale, with a legend that also carries the live values.
+pub fn rate_chart(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, a: TimeSeries, a_label: str, b: TimeSeries, b_label: str, card_width: f32, interval_ms: u64) {
+    let top = nice_rate_ceiling(std.num.max(a.max(), b.max()))
+    let spec = ChartSpec { card_width: card_width, interval_ms: interval_ms, top: top, percent: false }
+    card(p, mut v, key, title) { mut v =>
+        v.row("legend", ui.Box { w: .Fill, h: .Hug, gap: 18.0 }) { mut v =>
+            legend_item(p, mut v, "a", a_label, a.last(), p.accent_soft)
+            legend_item(p, mut v, "b", b_label, b.last(), p.success)
+        }
+        chart_body(p, mut v, spec, a.capacity) { mut c, size =>
+            paint_series(mut c, a, top, size, p.accent_soft)
+            paint_series(mut c, b, top, size, p.success)
+        }
+    }
+}
+
+priv fn legend_item(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, value: Option<f64>, ink: ui.Color) {
+    let dot = v.style(ui.Style.plain().with_bg(ink).with_radius(2.0))
+    let txt = v.style(style_mono(12.0, p.text))
+    let shown = match value {
+        .Some(x) => format_rate(x)
+        .None => "--"
+    }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 4.0 } })
+        v.text("label", "$label $shown", txt)
+    }
+}

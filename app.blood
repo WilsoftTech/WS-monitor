@@ -1,31 +1,92 @@
 namespace wilsoft_monitor
 
-@derive(Copy, Eq)
+pub const APP_VERSION: str = "0.2.0"
+
 pub enum AppMsg {
     Tick
     ManualRefresh
     SelectNav { pub section: NavSection }
+    Search { pub text: str }
+    SortBy { pub by: ProcessSort }
+    ProcessPage { pub page: u64 }
+    Change { pub settings: UserSettings }
     Quit
+}
+
+/// Reduced windows used to attribute memory cost (see docs/performance-profile.md).
+@derive(Copy, Eq)
+pub enum ProfileMode {
+    Full
+    Minimal
+    Static
+    NoCharts
+}
+
+pub fn profile_from_name(name: str) -> ProfileMode {
+    match name {
+        "minimal" => .Minimal
+        "static" => .Static
+        "nocharts" => .NoCharts
+        _ => .Full
+    }
 }
 
 /// Complete mutable desktop application state.
 pub struct AppState {
     pub config: MonitorConfig
+    pub base_config: MonitorConfig
+    pub env: EnvOverrides
     pub engine: MonitorEngine
     pub snapshot: SystemSnapshot
     pub active_nav: NavSection
+    pub settings: UserSettings
+    pub settings_status: SettingsStatus
+    pub profile: ProfileMode
+    pub telemetry: Telemetry
+    pub now_ns: u64
+    pub dropped: u64
+    pub search: str
+    pub sort: ProcessSort
+    pub sort_descending: bool
+    pub process_page: u64
+    /// Row indices into `telemetry.processes`, rebuilt when the list, search or sort changes.
+    pub process_rows: Vec<u64>
+    pub top_cpu: Vec<u64>
+    pub top_memory: Vec<u64>
 }
 
+pub const TOP_ROWS: u64 = 5
+
 pub fn app_state_new(cfg: MonitorConfig) -> AppState needs { SystemProbe } {
+    app_state_with(cfg, default_settings(), .Defaults, EnvOverrides { refresh: true, history: true })
+}
+
+pub fn app_state_with(base: MonitorConfig, settings: UserSettings, status: SettingsStatus, env: EnvOverrides) -> AppState needs { SystemProbe } {
+    let cfg = apply_settings(base, settings, env)
     let engine = engine_new(cfg)
     let host = SystemProbe.read_host_info()
     let raw = SystemProbe.read_raw_sample()
     let snap = engine_ingest(mut engine, host, raw)
     AppState {
-        config: normalize_config(cfg)
+        config: cfg
+        base_config: base
+        env: env
         engine: engine
         snapshot: snap
-        active_nav: NavSection.Overview
+        active_nav: settings.start_page
+        settings: settings
+        settings_status: status
+        profile: .Full
+        telemetry: Telemetry.new(cfg.history_capacity, cfg.refresh_interval_ms * NS_PER_MS)
+        now_ns: std.perf.now_ns()
+        dropped: 0
+        search: ""
+        sort: .Cpu
+        sort_descending: true
+        process_page: 0
+        process_rows: []
+        top_cpu: []
+        top_memory: []
     }
 }
 
@@ -35,67 +96,169 @@ pub fn app_refresh(mut state: AppState) needs { SystemProbe } {
     state.snapshot = engine_ingest(mut state.engine, host, raw)
 }
 
-/// Configures the native desktop window and 1 Hz refresh timer.
+priv fn take_top(rows: Vec<ProcessReading>, by: ProcessSort) -> Vec<u64> {
+    let all = select_processes(rows, "", by, true)
+    all.truncate(TOP_ROWS)
+    all
+}
+
+priv fn rebuild_rows(mut state: AppState) {
+    state.process_rows = select_processes(state.telemetry.processes, state.search, state.sort, state.sort_descending)
+}
+
+/// Applies one batch from the background sampler.
+pub fn app_ingest(mut state: AppState, move batch: TelemetryBatch) {
+    match move batch {
+        TelemetryBatch.Fast { sample } => {
+            let host = clone_host_info(state.snapshot.host)
+            state.snapshot = engine_ingest(mut state.engine, host, sample.base)
+            // Show the whole collection pass, not just the kernel32 part of it.
+            state.snapshot.collection_latency_us = sample.latency_ns / 1000
+            // The first batch follows the startup reading by a few milliseconds, which is less than one
+            // Windows clock tick. Its CPU figure is noise (often exactly 0% or 100%), so discard it.
+            if state.telemetry.prev_fast_ns == 0 { state.snapshot.cpu_utilization = .Unavailable { reason: .NotYetSampled } }
+            state.telemetry.ingest_fast(move sample, cpu_total(state.snapshot.cpu_utilization), memory_used(state.snapshot.memory))
+        }
+        TelemetryBatch.Processes { sample } => {
+            state.telemetry.ingest_processes(move sample)
+            state.top_cpu = take_top(state.telemetry.processes, .Cpu)
+            state.top_memory = take_top(state.telemetry.processes, .WorkingSet)
+            rebuild_rows(mut state)
+        }
+        TelemetryBatch.Volumes { sample } => state.telemetry.ingest_volumes(move sample)
+        TelemetryBatch.Static { sample } => {
+            let StaticSample { host, topology, gpus, gpus_ok, timestamp_ns, latency_ns } = move sample
+            state.snapshot.host = host
+            state.telemetry.topology = topology
+            state.telemetry.gpus = gpus
+            state.telemetry.gpu_health.record(gpus_ok, timestamp_ns, latency_ns)
+        }
+    }
+}
+
+/// Validates and applies new settings to the running app. Saving is the caller's job.
+pub fn app_change_settings(mut state: AppState, settings: UserSettings) {
+    let next = normalize_settings(settings)
+    let cfg = apply_settings(state.base_config, next, state.env)
+    if cfg.history_capacity != state.config.history_capacity || cfg.refresh_interval_ms != state.config.refresh_interval_ms {
+        if cfg.refresh_interval_ms == state.config.refresh_interval_ms {
+            state.telemetry.set_history(cfg.history_capacity)
+        } else {
+            // Old samples have a different spacing, so they cannot share the new time axis.
+            state.telemetry.clear_history(cfg.history_capacity)
+        }
+    }
+    state.telemetry.interval_ns = cfg.refresh_interval_ms * NS_PER_MS
+    state.config = cfg
+    state.settings = next
+}
+
+/// Handles messages that only change state. Returns true when it handled the message.
+pub fn app_update(mut state: AppState, move msg: AppMsg) {
+    match move msg {
+        AppMsg.SelectNav { section } => state.active_nav = section
+        AppMsg.Search { text } => {
+            state.search = text
+            state.process_page = 0
+            rebuild_rows(mut state)
+        }
+        AppMsg.SortBy { by } => {
+            if state.sort == by {
+                state.sort_descending = !state.sort_descending
+            } else {
+                state.sort = by
+                state.sort_descending = by != ProcessSort.Name && by != ProcessSort.Pid
+            }
+            state.process_page = 0
+            rebuild_rows(mut state)
+        }
+        AppMsg.ProcessPage { page } => state.process_page = page
+        AppMsg.Change { settings } => app_change_settings(mut state, settings)
+        AppMsg.Tick | AppMsg.ManualRefresh | AppMsg.Quit => {}
+    }
+}
+
+/// Declares the native window and the timer that collects finished samples.
 pub fn configure_shell(state: AppState, mut sh: ui.app.Shell<ui.app.Main, AppMsg>) {
     let spec = ui.app.WindowSpec {
         kind: ui.app.WindowKind.Standard {
             initial_size: ui.Size { w: state.config.window_width, h: state.config.window_height }
             min: .Some(ui.Size { w: 760.0, h: 520.0 })
         }
-        theme: .Dark
-        motion: ui.MotionPref.Full
+        theme: if state.settings.theme == ThemeChoice.Light { .Light } else { .Dark }
+        motion: if state.settings.reduced_motion { ui.MotionPref.Instant } else { ui.MotionPref.Full }
     }
     sh.window_with(ui.app.MAIN, "Wilsoft System Monitor", spec)
     sh.on_close(AppMsg.Quit)
-    sh.every("telemetry_tick", std.time.millis(state.config.refresh_interval_ms.to_i64()), AppMsg.Tick)
+    if state.profile == ProfileMode.Full || state.profile == ProfileMode.NoCharts {
+        // Poll quickly until the first readings arrive, then once per sample.
+        let warm = state.telemetry.process_health.samples < 2
+        let every = if warm { 150 } else { state.config.refresh_interval_ms }
+        sh.every(if warm { "warm" } else { "tick" }, std.time.millis(every.to_i64()), AppMsg.Tick)
+    }
 }
 
 pub fn draw_shell(_id: ui.app.Main, state: AppState, mut v: ui.View<AppMsg>) {
     draw_monitor(state, mut v)
 }
 
-/// Runs the native desktop window loop using Blood's `ui.app.Runner`.
-pub fn run_desktop_app(cfg: MonitorConfig) -> u8 needs { SystemProbe, ui.WindowHost } {
-    let state = app_state_new(cfg)
+priv fn register_fonts(mut runner: ui.app.Runner<ui.app.Main, AppMsg>) needs { ui.WindowHost } {
+    for face in [ui.FACE_REGULAR, ui.FACE_MEDIUM, ui.FACE_SEMIBOLD, ui.FACE_BOLD] { runner.font(face, "Inter, Segoe UI", 0u8) }
+    for face in [ui.FACE_MONO, ui.FACE_TABULAR_MONO] { runner.font(face, "JetBrains Mono, Consolas", 0u8) }
+}
+
+priv fn window_loop(mut state: AppState, ch: std.sync.Channel<TelemetryBatch>, ctl: SamplerControl, dir: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let runner: ui.app.Runner<ui.app.Main, AppMsg> = ui.app.Runner.open()
     defer runner.close()
-
-    // Register preferred fonts with native Windows fallbacks.
-    runner.font(ui.FACE_REGULAR, "Inter, Segoe UI", 0u8)
-    runner.font(ui.FACE_MEDIUM, "Inter, Segoe UI", 0u8)
-    runner.font(ui.FACE_SEMIBOLD, "Inter, Segoe UI", 0u8)
-    runner.font(ui.FACE_BOLD, "Inter, Segoe UI", 0u8)
-    runner.font(ui.FACE_MONO, "JetBrains Mono, Consolas", 0u8)
-    runner.font(ui.FACE_TABULAR_MONO, "JetBrains Mono, Consolas", 0u8)
-
+    register_fonts(mut runner)
     loop {
         let quit_now = false
-        let keep_going = runner.next(
-            mut state,
-            configure_shell,
-            draw_shell,
-            { mut s, move msg, mut _cmds =>
-                match move msg {
-                    AppMsg.Tick => app_refresh(mut s)
-                    AppMsg.ManualRefresh => app_refresh(mut s)
-                    AppMsg.SelectNav { section } => s.active_nav = section
-                    AppMsg.Quit => quit_now = true
+        let keep_going = runner.next(mut state, configure_shell, draw_shell, { mut s, move msg, mut _cmds =>
+            match move msg {
+                AppMsg.Tick => {
+                    while ch.try_recv() is .Ok(batch) { app_ingest(mut s, move batch) }
+                    s.now_ns = std.perf.now_ns()
+                    s.dropped = ctl.dropped_batches()
                 }
+                AppMsg.ManualRefresh => ctl.request_refresh()
+                AppMsg.Quit => quit_now = true
+                AppMsg.Change { settings } => {
+                    app_change_settings(mut s, settings)
+                    s.settings_status = save_settings(dir, s.settings)
+                    ctl.set_intervals(s.config.refresh_interval_ms, s.settings.process_refresh_ms)
+                }
+                other => app_update(mut s, move other)
             }
-        )
-        if quit_now {
-            runner.request_quit()
-        }
-        if !keep_going {
-            break
-        }
+        })
+        if quit_now { runner.request_quit() }
+        if !keep_going { break }
     }
+    if runner.open_error_count() > 0 { 2u8 } else { 0u8 }
+}
 
-    if runner.open_error_count() > 0 {
-        2u8
+/// Runs the window on this thread and every collector on one background task.
+/// `page` and `profile` override the saved start page for visual checks and profiling.
+pub fn run_desktop_app(cfg: MonitorConfig, page: Option<NavSection>, profile: ProfileMode) -> u8 needs { SystemProbe, TelemetryProbe, ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+    let dir = settings_dir()
+    let (settings, status) = load_settings(dir)
+    let state = app_state_with(cfg, settings, status, env_overrides())
+    state.profile = profile
+    if page is .Some(n) { state.active_nav = n }
+    let ch: std.sync.Channel<TelemetryBatch> = std.sync.Channel.new(SAMPLER_QUEUE)
+    let ctl = SamplerControl.new(state.config.refresh_interval_ms, state.settings.process_refresh_ms)
+    let code: u8 = if profile == ProfileMode.Minimal || profile == ProfileMode.Static {
+        window_loop(mut state, ch, ctl, dir)
     } else {
-        0u8
+        scope {
+            let worker = fork { run_sampler(ch, ctl) }
+            let result = window_loop(mut state, ch, ctl, dir)
+            ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+            result
+        }
     }
+    std.sync.Channel.release(move ch)
+    code
 }
 
 /// CLI diagnostic probe collecting consecutive live samples and printing real metrics.

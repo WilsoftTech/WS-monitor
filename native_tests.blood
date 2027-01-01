@@ -1,0 +1,80 @@
+namespace wilsoft_monitor
+
+test "native struct layouts match the c bridge" {
+    assert std.mem.size_of<WsmCpuTopology>() == 16
+    assert std.mem.size_of<WsmCoreRaw>() == 48
+    assert std.mem.size_of<WsmDiskRaw>() == 104
+    assert std.mem.size_of<WsmPerfInfo>() == 24
+    assert std.mem.size_of<WsmPerfMemory>() == 80
+    assert std.mem.size_of<WsmVolumeRaw>() == 40
+    assert std.mem.size_of<WsmNetRaw>() == 184
+    assert std.mem.size_of<WsmProcessRaw>() == 176
+    assert std.mem.size_of<WsmGpuRaw>() == 176
+    assert std.mem.size_of<WsmSelf>() == 32
+    assert std.mem.align_of<WsmProcessRaw>() == 8
+}
+
+test "fixed name buffers decode without reading past the terminator" {
+    let b: [u8; 4] = [65u8, 66u8, 0u8, 67u8]
+    assert decode_zstr_bytes(b, 4) == "AB"
+    let full: [u8; 2] = [65u8, 66u8]
+    assert decode_zstr_bytes(full, 64) == "AB"
+    let bad: [u8; 2] = [255u8, 0u8]
+    assert decode_zstr_bytes(bad, 2) == ""
+}
+
+/// Counts reads so the sampler's own behaviour can be checked without hardware.
+layer CountingProbe(host: HostInfo, closes: std.sync.Atomic<u64>): TelemetryProbe {
+    fn read_fast() -> FastSample {
+        FastSample {
+            base: RawSample {
+                timestamp_ns: 1
+                cpu_counters: .Unavailable { reason: .MissingData }
+                memory: .Unavailable { reason: .MissingData }
+                uptime_ms: .Unavailable { reason: .MissingData }
+                collection_latency_ns: 0
+            }
+            timestamp_ns: 1, latency_ns: 0, perf_ok: false, cores: [], disks_ok: false, disks: []
+            performance_pct: .Unavailable { reason: .ApiError }
+            commit: .Unavailable { reason: .ApiError }
+            nets_ok: false, nets: []
+        }
+    }
+    fn read_processes() -> ProcessSample { ProcessSample { timestamp_ns: 1, latency_ns: 0, ok: false, total: 0, processes: [] } }
+    fn read_volumes() -> VolumeSample { VolumeSample { timestamp_ns: 1, latency_ns: 0, ok: false, volumes: [] } }
+    fn read_static() -> StaticSample {
+        StaticSample { timestamp_ns: 1, latency_ns: 0, host: clone_host_info(host), topology: .Unavailable { reason: .ApiError }, gpus_ok: false, gpus: [] }
+    }
+    fn close() { let _ = closes.fetch_add(1, std.sync.Ordering.Relaxed) }
+}
+
+/// Runs a fast sampler against a two-slot queue that nobody drains, then stops it.
+fn stall_sampler(host: HostInfo, closes: std.sync.Atomic<u64>) -> (u64, u64) needs { std.tasks.Tasks } {
+    provide { CountingProbe(host, closes) } {
+        let ch: std.sync.Channel<TelemetryBatch> = std.sync.Channel.new(2)
+        let ctl = SamplerControl.new(1, 1)
+        scope {
+            let worker = fork { run_sampler(ch, ctl) }
+            std.tasks.sleep(std.time.millis(60)) catch { std.tasks.Cancelled { .. } => ctl.request_stop() }
+            ctl.request_stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        let queued = ch.len()
+        std.sync.Channel.release(move ch)
+        (queued, ctl.dropped_batches())
+    }
+}
+
+test "sampler stops promptly releases its probe and never grows its queue" {
+    let host = HostInfo {
+        environment: .WindowsHost, os_name: "t", os_version: "t", os_build: "t", architecture: "t", hostname: "t", cpu_model: "t"
+        logical_processors: .Unavailable { reason: .ApiError }
+    }
+    let closes: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    provide { std.tasks.PoolTasks } {
+        let (queued, dropped) = stall_sampler(host, closes)
+        assert queued == 2
+        assert dropped > 0
+    }
+    assert closes.load(std.sync.Ordering.Relaxed) == 1
+}

@@ -40,6 +40,8 @@ pub enum UnavailableReason {
     InvalidValue
     MissingData
     DivisionByZero
+    AccessDenied
+    NotPolled
 }
 
 pub fn unavailable_reason_label(reason: UnavailableReason) -> str {
@@ -51,6 +53,8 @@ pub fn unavailable_reason_label(reason: UnavailableReason) -> str {
         UnavailableReason.InvalidValue => "Invalid reading"
         UnavailableReason.MissingData => "Unavailable from OS"
         UnavailableReason.DivisionByZero => "Zero interval delta"
+        UnavailableReason.AccessDenied => "Access denied"
+        UnavailableReason.NotPolled => "Not polled"
     }
 }
 

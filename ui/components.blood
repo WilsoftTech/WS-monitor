@@ -1,0 +1,196 @@
+namespace wilsoft_monitor
+
+// Reusable pieces shared by every page. Each takes the palette first and a unique key.
+
+/// Page metrics derived from the live window size, recomputed on every resize.
+@derive(Copy)
+pub struct PageLayout {
+    pub width: f32
+    /// Two cards per row when there is room, otherwise one.
+    pub columns: u64
+    pub card_width: f32
+}
+
+pub fn page_layout(window_w: f32) -> PageLayout {
+    let w = std.num.max(window_w - SIDEBAR_WIDTH - PAGE_PAD * 2.0, 240.0)
+    let cols: u64 = if w >= 640.0 { 2 } else { 1 }
+    PageLayout { width: w, columns: cols, card_width: if cols == 2 { (w - GRID_GAP) / 2.0 } else { w } }
+}
+
+/// Responsive card grid: two equal columns or one.
+pub fn card_grid(mut v: ui.View<AppMsg>, key: str, l: PageLayout, body: |mut ui.View<AppMsg>| -> ()) {
+    let two: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    let one: [ui.GridTrack; 1] = [.Fr { n: 1.0 }]
+    if l.columns == 2 {
+        v.grid(key, ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP }, two) { mut v => body(mut v) }
+    } else {
+        v.grid(key, ui.Box { w: .Fill, h: .Hug, gap: GRID_GAP }, one) { mut v => body(mut v) }
+    }
+}
+
+pub fn card(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, body: |mut ui.View<AppMsg>| -> ()) {
+    let st = v.style(style_card(p))
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        section_heading(p, mut v, title)
+        body(mut v)
+    }
+}
+
+pub fn section_heading(p: Palette, mut v: ui.View<AppMsg>, title: str) {
+    let st = v.style(style_text(11.0, ui.FACE_SEMIBOLD, p.muted))
+    v.text("heading", title, st)
+    v.describe_heading()
+}
+
+pub fn note(p: Palette, mut v: ui.View<AppMsg>, key: str, text: str) {
+    let st = v.style(style_text(12.0, ui.FACE_REGULAR, p.muted))
+    v.text(key, text, st)
+}
+
+/// Utilization card: figure, proportional bar and detail. Unavailable shows its reason, not 0%.
+pub fn gauge_card(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, pct: Metric<f64>, detail: str, color: ui.Color) {
+    card(p, mut v, key, title) { mut v =>
+        let big = v.style(style_mono(32.0, p.text))
+        match pct {
+            Metric.Available { value } => {
+                v.text("value", format_percent(value), big)
+                progress_bar(p, mut v, "bar", value / 100.0, color)
+                note(p, mut v, "detail", detail)
+            }
+            Metric.Unavailable { reason } => {
+                v.text("value", "--", big)
+                progress_bar(p, mut v, "bar", 0.0, color)
+                note(p, mut v, "detail", unavailable_reason_label(reason))
+            }
+        }
+    }
+}
+
+/// Fills its container at any width: the split is two fractional grid tracks, not fixed points.
+pub fn progress_bar(p: Palette, mut v: ui.View<AppMsg>, key: str, ratio: f64, color: ui.Color) {
+    let r = if ratio != ratio { 0.0 } else { std.num.clamp(ratio, 0.0, 1.0) }
+    let track = v.style(ui.Style.plain().with_bg(p.track).with_radius(4.0))
+    let fill = v.style(ui.Style.plain().with_bg(color).with_radius(4.0))
+    let split: [ui.GridTrack; 2] = [.Fr { n: std.num.max(r, 0.004).to_f32() }, .Fr { n: std.num.max(1.0 - r, 0.0001).to_f32() }]
+    v.grid(key, ui.Box { style: track, w: .Fill, h: .Fixed { pt: 8.0 } }, split) { mut v =>
+        if r > 0.0 { v.rect("fill", ui.Box { style: fill, w: .Fill, h: .Fixed { pt: 8.0 } }) }
+    }
+    v.describe_range((r * 100.0).to_f32(), 0.0, 100.0)
+}
+
+pub fn kv_row(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, value: str) {
+    let lbl = v.style(style_text(12.5, ui.FACE_MEDIUM, p.muted))
+    let val = v.style(style_mono(12.5, p.text))
+    let row = v.style(style_raised(p, p.border, 12.0, 8.0))
+    v.row(key, ui.Box { style: row, w: .Fill, h: .Hug, gap: 16.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("k", label, lbl)
+        v.text("v", value, val)
+    }
+}
+
+/// Coloured dot plus words, so that state never depends on colour alone.
+pub fn status_chip(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, color: ui.Color) {
+    let box = v.style(style_raised(p, color, 12.0, 6.0))
+    let dot = v.style(ui.Style.plain().with_bg(color).with_radius(4.0))
+    let txt = v.style(style_mono(11.0, color))
+    v.row(key, ui.Box { style: box, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        v.text("label", label, txt)
+    }
+}
+
+/// Button with an optional tooltip shown while it is hovered.
+pub fn action_button(p: Palette, mut v: ui.View<AppMsg>, key: str, label: str, hint: str, enabled: bool, move msg: AppMsg) {
+    let ink = if enabled { p.text } else { p.muted }
+    let base = style_raised(p, p.border, 12.0, 6.0)
+    let box = v.style(if enabled { base.with_hover_bg(p.border) } else { base })
+    let txt = v.style(style_text(12.0, ui.FACE_MEDIUM, ink))
+    // The tooltip takes part in layout, so a fixed wrapper keeps the page from moving on hover.
+    let w = v.measure_text(label, font_ui(12.0, ui.FACE_MEDIUM)) + 26.0
+    v.col("${key}_wrap", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
+        v.row(key, ui.Box { style: box, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+            if enabled { v.on_click(move msg) }
+            v.text("label", label, txt)
+        }
+        let id = v.scope_id().child(key)
+        if enabled && v.hover_within(id) { ui.kit.tooltip(mut v, "tip", hint, p.tokens) }
+    }
+}
+
+/// Used for loading, empty, and failed states alike: a title and what it means.
+pub fn empty_state(p: Palette, mut v: ui.View<AppMsg>, key: str, title: str, detail: str) {
+    let head = v.style(style_text(14.0, ui.FACE_SEMIBOLD, p.text))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 16.0), align: .Center }) { mut v =>
+        v.text("title", title, head)
+        note(p, mut v, "detail", detail)
+    }
+}
+
+/// What to show when a collector has no rows: still loading, failed, or genuinely empty.
+pub fn collector_empty(p: Palette, mut v: ui.View<AppMsg>, h: CollectorHealth, what: str) {
+    if h.samples == 0 {
+        empty_state(p, mut v, "loading", "Loading $what", "Waiting for the first sample.")
+    } else if !h.last_ok {
+        empty_state(p, mut v, "failed", "Could not read $what", "Windows returned an error. The next sample will try again.")
+    } else {
+        empty_state(p, mut v, "none", "No $what found", "Windows reported an empty list.")
+    }
+}
+
+pub fn metric_text(m: Metric<f64>, show: fn(f64) -> str) -> str {
+    match m {
+        Metric.Available { value } => show(value)
+        Metric.Unavailable { reason } => unavailable_reason_label(reason)
+    }
+}
+
+/// Compact cell form: unavailable is a dash.
+pub fn metric_cell(m: Metric<f64>, show: fn(f64) -> str) -> str {
+    match m {
+        Metric.Available { value } => show(value)
+        Metric.Unavailable { .. } => "--"
+    }
+}
+
+pub fn bytes_cell(m: Metric<u64>) -> str {
+    match m {
+        Metric.Available { value } => format_bytes_iec(value)
+        Metric.Unavailable { .. } => "--"
+    }
+}
+
+/// Shortens text from the end so that it fits `max_w` points.
+pub fn fit_text(mut v: ui.View<AppMsg>, text: str, font: ui.Font, max_w: f32) -> str {
+    if v.measure_text(text, font) <= max_w {
+        return text.clone()
+    }
+    let lo: u64 = 0
+    let hi = text.len()
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo { break }
+        if v.measure_text("${text[0..mid]}…", font) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    "${text[0..text.floor_char_boundary(lo)]}…"
+}
+
+/// A row of mutually exclusive choices in the app palette (`ui.kit.segments` has fixed greys).
+pub fn segments(p: Palette, mut v: ui.View<AppMsg>, key: str, labels: [str], choice: u64, width: f32, pick: |u64| -> AppMsg) {
+    if labels.len() == 0 { return }
+    let rail = v.style(ui.Style.plain().with_bg(p.elevated).with_border(1.0, p.border).with_radius(RADIUS_CONTROL).with_pad_xy(2.0, 2.0))
+    let item_w = (width - 6.0) / labels.len().to_f32()
+    v.row(key, ui.Box { style: rail, w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, gap: 0.0 }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == choice
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(12.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+                focus_for: v.scope_id().child(labels[i])
+                radius: 6.0
+                bg: .Some(if on { p.accent } else { ui.Color.clear() })
+                color: .Some(if on { ui.Color.from_rgb(0xF8FAFC, 1.0) } else { p.muted })
+            })
+            v.button_box(labels[i], labels[i], .Fixed { pt: item_w }, .Fill, st, pick(i))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}

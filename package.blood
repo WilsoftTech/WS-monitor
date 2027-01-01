@@ -1,8 +1,8 @@
 Package {
     name: "wilsoft_monitor"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "wilsoft_monitor.main"
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     ffi: Ffi {
         symbols: [
             "GetSystemTimes",
@@ -10,15 +10,19 @@ Package {
             "GetTickCount64",
             "GetNativeSystemInfo",
             "GetComputerNameA",
-            "RegGetValueA"
+            "RegGetValueA",
+            "wsm_*"
         ]
         windows: Link {
-            libs: ["kernel32", "advapi32"]
+            c_sources: ["collectors/win32_native.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["kernel32", "advapi32", "pdh", "iphlpapi", "dxgi"]
         }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "motion", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
     ]
 }

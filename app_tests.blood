@@ -1,0 +1,116 @@
+namespace wilsoft_monitor
+
+priv fn app_host() -> HostInfo {
+    HostInfo {
+        hostname: "test"
+        os_name: "Windows"
+        os_version: "11"
+        os_build: "1"
+        architecture: "x86_64"
+        cpu_model: "cpu"
+        logical_processors: .Available { value: 2 }
+        environment: .WindowsHost
+    }
+}
+
+priv fn app_sample(ts: u64) -> RawSample {
+    RawSample {
+        timestamp_ns: ts
+        cpu_counters: .Unavailable { reason: .MissingData }
+        memory: .Available { value: RawMemory { total_bytes: 1000, available_bytes: 250 } }
+        uptime_ms: .Available { value: 5000 }
+        collection_latency_ns: 1000
+    }
+}
+
+priv fn app_process(pid: u32, name: str, ws: u64) -> ProcessRaw {
+    ProcessRaw { pid: pid, name: name.clone(), threads: 1, times_ok: true, mem_ok: true, created_100ns: 1, cpu_100ns: 0, working_set_bytes: ws, private_bytes: ws }
+}
+
+test "process search sort and paging reset together" {
+    provide { StaticProbe(app_host(), app_sample(1000000000)) } {
+        let s = app_state_new(default_config())
+        let list: Vec<ProcessRaw> = [app_process(1, "alpha.exe", 10), app_process(2, "beta.exe", 30), app_process(3, "alphabet.exe", 20)]
+        app_ingest(mut s, .Processes { sample: ProcessSample { timestamp_ns: 2000000000, latency_ns: 1, ok: true, total: 3, processes: list } })
+        assert s.process_rows.len() == 3
+        assert s.telemetry.processes[s.top_memory[0]].pid == 2
+        app_update(mut s, .ProcessPage { page: 4 })
+        app_update(mut s, .Search { text: "ALPHA" })
+        assert s.process_rows.len() == 2
+        assert s.process_page == 0
+        app_update(mut s, .SortBy { by: .WorkingSet })
+        assert s.sort_descending
+        assert s.telemetry.processes[s.process_rows[0]].pid == 3
+        app_update(mut s, .SortBy { by: .WorkingSet })
+        assert !s.sort_descending
+        assert s.telemetry.processes[s.process_rows[0]].pid == 1
+        app_update(mut s, .SortBy { by: .Name })
+        assert !s.sort_descending
+    }
+}
+
+test "changing the interval clears history and changing only its length keeps it" {
+    provide { StaticProbe(app_host(), app_sample(1000000000)) } {
+        let s = app_state_new(default_config())
+        s.env = EnvOverrides { refresh: false, history: false }
+        app_change_settings(mut s, default_settings())
+        s.telemetry.cpu_series.push(.Some(50.0))
+        app_change_settings(mut s, UserSettings { history_seconds: 300, ..s.settings })
+        assert s.telemetry.cpu_series.len() == 1
+        assert s.config.history_capacity == 300
+        app_change_settings(mut s, UserSettings { refresh_ms: 2000, ..s.settings })
+        assert s.telemetry.cpu_series.len() == 0
+        assert s.telemetry.interval_ns == 2000000000
+    }
+}
+
+test "latency percentiles use the nearest rank" {
+    let v: Vec<u64> = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    assert percentile(v, 50) == 50
+    assert percentile(v, 95) == 100
+    assert percentile(v, 100) == 100
+    let none: Vec<u64> = []
+    assert percentile(none, 99) == 0
+}
+
+test "profile and page names parse with safe fallbacks" {
+    assert profile_from_name("static") == ProfileMode.Static
+    assert profile_from_name("nonsense") == ProfileMode.Full
+    assert nav_from_name("processes") == .Some(NavSection.Processes)
+    assert nav_from_name("nonsense") is .None
+    assert hex4(32070) == "7D46"
+}
+
+priv fn app_busy(ts: u64, kernel: u64) -> RawSample {
+    RawSample { cpu_counters: .Available { value: CpuCounters { idle_ticks: 1000, kernel_ticks: kernel, user_ticks: 0, includes_idle_in_kernel: true } }, ..app_sample(ts) }
+}
+
+priv fn app_fast(ts: u64, kernel: u64) -> TelemetryBatch {
+    .Fast {
+        sample: FastSample {
+            base: app_busy(ts, kernel)
+            timestamp_ns: ts
+            latency_ns: 1000
+            perf_ok: false
+            cores: []
+            disks_ok: false
+            disks: []
+            performance_pct: .Unavailable { reason: .MissingData }
+            commit: .Unavailable { reason: .MissingData }
+            nets_ok: false
+            nets: []
+        }
+    }
+}
+
+test "first live cpu delta is discarded because it spans under one clock tick" {
+    provide { StaticProbe(app_host(), app_busy(1000000000, 1000)) } {
+        let s = app_state_new(default_config())
+        app_ingest(mut s, app_fast(1005000000, 1500))
+        assert s.snapshot.cpu_utilization is .Unavailable { .. }
+        app_ingest(mut s, app_fast(2005000000, 2000))
+        assert s.telemetry.cpu_series.len() == 2
+        assert s.telemetry.cpu_series.at(0) is .None
+        assert s.telemetry.cpu_series.at(1) == .Some(100.0)
+    }
+}

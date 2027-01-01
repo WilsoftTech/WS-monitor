@@ -8,16 +8,7 @@ The official Blood (`0.0.29`) coding skill is installed at `~/.claude/skills/blo
 
 ## Architecture Summary
 
-- `package.blood` — manifest, capabilities, explicit Win32 FFI symbols (`kernel32`, `advapi32`), and official `ui`, `ui.app`, and `motion` packages.
-- `models.blood` — telemetry types, `Metric<T>`, `HostEnvironment`, `SystemSnapshot`, formatters.
-- `config.blood` — `MonitorConfig`, bounds normalization, `WSM_*` environment parsing.
-- `engine.blood` — pure CPU delta math (handling Win32 kernel-includes-idle, counter resets, division by zero), memory usage math, health classification, history ring buffer.
-- `platform.blood` — `SystemProbe` service interface + `StaticProbe` deterministic test layer.
-- `collectors/win32.blood` — native Win32 collector via `extern service Win32Api`.
-- `ui/theme.blood` — Wilsoft design system color, spacing, radius, and typography tokens.
-- `ui/view.blood` — native `pkg/ui` desktop view hierarchy.
-- `app.blood` — desktop app state, 1 Hz timer loop, message routing.
-- `main.blood` — executable entry point.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and data flow. In short: `collectors/` reads Windows, `sampler.blood` runs the collectors on one background task, `telemetry.blood` and `engine.blood` do the math, `app.blood` holds state, and `ui/` draws it. `gui/` is the desktop program and the root `main.blood` is the command-line one.
 
 ## Important Blood Rules
 

@@ -19,6 +19,8 @@ Minimal, precision-engineered dark desktop console for real-time systems telemet
 | Primary Text | `#F8FAFC` | Headings, primary metrics, active controls |
 | Secondary Text | `#94A3B8` | Labels, metadata, units, inactive navigation |
 
+A light palette with the same roles is available in Settings; its accents are darker to keep contrast on white.
+
 All color conversions in `pkg/ui` use sRGB-aware helpers (`ui.Color.from_rgb`).
 
 ## Typography
@@ -30,10 +32,18 @@ All color conversions in `pkg/ui` use sRGB-aware helpers (`ui.Color.from_rgb`).
 ## Layout & Spacing
 
 - Fixed-width left sidebar navigation (`220px`) with Wilsoft System Monitor brand header, active section indicator, and host environment badge.
-- Fluid main content area (`w: .Fill, h: .Fill`) with responsive two-column metric grid.
+- Fluid main content area with a card grid: two columns when wide, one when narrow. Bars and charts size to their card.
 - Consistent spacing rhythm (`8 / 12 / 16 / 20 / 24 px`).
 - Rounded card geometry (`12px` outer cards, `8px` nested badges/pills, hairline subtle borders).
 - Resizable desktop window with safe minimum dimensions (`760 × 520`), high-DPI aware via `pkg/ui`.
+
+## Components
+
+Defined in `ui/components.blood` and `ui/charts.blood`: cards, section headings, gauges, progress bars, label and value rows, status chips, buttons with tooltips, segmented choices, empty and error states, and line charts.
+
+- An unavailable reading shows its reason, or a dash in tables. It never shows as 0.
+- Chart lines break where data is missing.
+- Status is written in words as well as shown in colour.
 
 ## Motion & Performance
 
@@ -43,4 +53,4 @@ All color conversions in `pkg/ui` use sRGB-aware helpers (`ui.Color.from_rgb`).
 
 ## Branding
 
-- Official Wilsoft Labs logo must be supplied as a real asset before inclusion; no substitute or recreated mark is rendered in Phase 01.
+- Official Wilsoft Labs logo must be supplied as a real asset before inclusion; no substitute or recreated mark is rendered.

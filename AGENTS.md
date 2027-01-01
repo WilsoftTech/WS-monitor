@@ -7,8 +7,10 @@ This is a Blood (`0.0.29`) native desktop application project developed by Wilso
 - `blood check` — typecheck, ownership check, and effect verification
 - `blood test` — run deterministic test suite
 - `blood lint` — soundness, style, and dead-code lints
-- `blood build --release -o wilsoft_monitor.exe` — build optimized native Windows executable
-- `blood run` — build and run the desktop prototype (`wilsoft_monitor.main`)
+- `blood build wilsoft_monitor_gui.main -o build/wilsoft_monitor.exe` — desktop app (no console)
+- `blood build wilsoft_monitor.main -o build/wilsoft_monitor_cli.exe` — command-line diagnostics
+- `build/wilsoft_monitor_cli.exe --check` — live checks against this computer (run after changing a collector)
+- `scripts/measure_gui.ps1` — startup, memory, CPU and long-session measurements
 
 ## Reference Guides (Offline)
 
@@ -21,8 +23,11 @@ This is a Blood (`0.0.29`) native desktop application project developed by Wilso
 ## Engineering Guardrails
 
 - Keep Blood as the primary implementation language. Do not add Electron, React, Node.js, or Python runtimes.
-- Keep data collection (`collectors/`), pure calculation (`engine.blood`), configuration (`config.blood`), and presentation (`ui/`) strictly separated.
+- Keep data collection (`collectors/`), pure calculation (`engine.blood`, `telemetry.blood`), configuration (`config.blood`), and presentation (`ui/`) strictly separated.
 - Wrap every telemetry metric in `Metric<T>`; never fabricate hardware readings or coerce unavailable values to zero.
 - Distinguish `HostEnvironment.WindowsHost` from `HostEnvironment.WslGuest`.
+- The C bridge returns raw counters only. Put every rate, percentage and reset check in Blood, with a test.
+- Never call a collector from the UI thread. Collection runs in `sampler.blood`.
+- Monitoring stays read-only: no process termination, service changes or command-line collection.
 - Run `blood check`, `blood test`, and `blood lint` after edits (all auto-sync disk).
 - Do not fabricate benchmark or test results.
