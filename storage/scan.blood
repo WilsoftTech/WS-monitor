@@ -1,0 +1,215 @@
+namespace wilsoft_storage
+
+// The calculation half of the read-only surface scan: which blocks to read, and what the answers mean.
+// Nothing here reads a disk. Records will come from a program with administrator rights and describe what
+// a device did, so they are checked like any other reply. See docs/storage-scan-design.md.
+
+pub const SCAN_BLOCK_BYTES: u64 = 1048576
+/// Blocks read by a quick scan, spread evenly from the first to the last.
+pub const QUICK_SCAN_BLOCKS: u64 = 4096
+/// Squares on the surface map.
+pub const SCAN_CELLS_MAX: u64 = 512
+pub const SCAN_RECORD_BYTES: u64 = 32
+
+@derive(Copy, Eq)
+pub enum ScanMode {
+    Quick
+    Full
+}
+
+/// A range that lies inside the disk and starts and ends on a sector boundary.
+@derive(Copy, Eq)
+pub struct ScanBlock {
+    pub offset: u64
+    pub length: u64
+}
+
+@derive(Copy, Eq)
+pub struct ScanPlan {
+    pub mode: ScanMode
+    pub capacity: u64
+    /// Blocks this scan reads.
+    pub count: u64
+    /// Blocks on the whole disk. The last one may be shorter.
+    pub total: u64
+}
+
+/// `.None` when the sizes cannot be trusted enough to read by them.
+pub fn plan_scan(mode: ScanMode, capacity: u64, sector: u64) -> Option<ScanPlan> {
+    if sector < 512 || sector > SCAN_BLOCK_BYTES || SCAN_BLOCK_BYTES % sector != 0 { return .None }
+    // Windows uses signed offsets, so a larger size is an error.
+    if capacity == 0 || capacity % sector != 0 || capacity >> 63 != 0 { return .None }
+    let total = (capacity - 1) / SCAN_BLOCK_BYTES + 1
+    let count = if mode == ScanMode.Quick { std.num.min(total, QUICK_SCAN_BLOCKS) } else { total }
+    .Some(ScanPlan { mode: mode, capacity: capacity, count: count, total: total })
+}
+
+/// The block read at step `i`, or `.None` past the end.
+pub fn ScanPlan.block(p: ScanPlan, i: u64) -> Option<ScanBlock> {
+    if i >= p.count { return .None }
+    // Both factors are small enough here: a plan that skips blocks has QUICK_SCAN_BLOCKS steps.
+    let index = if p.count == p.total { i } else { i * (p.total - 1) / (p.count - 1) }
+    let offset = index * SCAN_BLOCK_BYTES
+    .Some(ScanBlock { offset: offset, length: std.num.min(SCAN_BLOCK_BYTES, p.capacity - offset) })
+}
+
+@derive(Copy, Eq)
+pub enum ReadOutcome {
+    Good
+    /// The disk answered that it could not read this block.
+    Unreadable
+    /// The disk gave no answer in time.
+    NoAnswer
+    /// The disk went away. This says nothing about the block.
+    Gone
+    /// Any other Windows error. It is not counted as damage.
+    Other
+}
+
+pub fn read_outcome(win32: u32) -> ReadOutcome {
+    match win32 {
+        0 => .Good
+        // CRC, sector not found, I/O device error.
+        23 | 27 | 1117 => .Unreadable
+        // Semaphore timeout, cancelled by the time limit, timeout.
+        121 | 995 | 1460 => .NoAnswer
+        // Not ready, device does not exist, no such device, not connected.
+        21 | 55 | 433 | 1167 => .Gone
+        _ => .Other
+    }
+}
+
+/// One read, as measured by the scanning program.
+@derive(Copy, Eq)
+pub struct ScanRecord {
+    pub step: u64
+    pub offset: u64
+    pub length: u32
+    pub win32: u32
+    pub micros: u32
+}
+
+pub fn parse_scan_record(b: [u8]) -> ScanRecord fails { ParseError } {
+    if b.len() != SCAN_RECORD_BYTES { fail .BadLength { at: 0 } }
+    if read_u32(b, 28)? != 0 { fail .BadSignature }
+    ScanRecord { step: read_u64(b, 0)?, offset: read_u64(b, 8)?, length: read_u32(b, 16)?, win32: read_u32(b, 20)?, micros: read_u32(b, 24)? }
+}
+
+@derive(Copy, Eq)
+pub struct ScanCell {
+    pub read: u64
+    pub unreadable: u64
+    pub no_answer: u64
+    /// Longest successful read in this square.
+    pub slowest_micros: u32
+}
+
+@derive(Copy, Eq)
+pub enum ScanStop {
+    Running
+    Finished
+    Cancelled
+    DiskGone
+    /// Windows refused a read for a reason that does not describe the disk's surface.
+    ReadRefused { win32: u32 }
+    /// A record did not match the plan, so nothing after it can be trusted.
+    BadRecord
+}
+
+pub struct ScanState {
+    pub plan: ScanPlan
+    pub cells: Vec<ScanCell>
+    /// Blocks that were answered, well or badly.
+    pub done: u64
+    pub bytes_read: u64
+    pub unreadable: u64
+    pub no_answer: u64
+    pub slowest_micros: u32
+    pub stop: ScanStop
+}
+
+pub fn ScanState.new(plan: ScanPlan) -> ScanState {
+    let empty = ScanCell { read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0 }
+    ScanState { plan: plan, cells: Vec.filled(std.num.min(plan.count, SCAN_CELLS_MAX), empty), done: 0, bytes_read: 0, unreadable: 0, no_answer: 0, slowest_micros: 0, stop: .Running }
+}
+
+/// The square that shows step `i`. Divides first, so that no disk size can overflow.
+pub fn ScanState.cell_of(s: ScanState, i: u64) -> u64 {
+    let cells = s.cells.len()
+    let each = s.plan.count / cells
+    let extra = s.plan.count % cells
+    // The first `extra` squares hold one block more than the others.
+    let wide = extra * (each + 1)
+    if i < wide { i / (each + 1) } else { extra + (i - wide) / each }
+}
+
+/// Adds the next record. Records must arrive in plan order, each exactly once.
+pub fn ScanState.add(mut s: ScanState, r: ScanRecord) {
+    if s.stop != ScanStop.Running { return }
+    let expected = s.plan.block(s.done)
+    if r.step != s.done || expected != .Some(ScanBlock { offset: r.offset, length: r.length.to_u64() }) {
+        s.stop = .BadRecord
+        return
+    }
+    let at = s.cell_of(r.step)
+    match read_outcome(r.win32) {
+        ReadOutcome.Good => {
+            s.cells[at].read += 1
+            s.cells[at].slowest_micros = std.num.max(s.cells[at].slowest_micros, r.micros)
+            s.slowest_micros = std.num.max(s.slowest_micros, r.micros)
+            s.bytes_read += r.length.to_u64()
+        }
+        ReadOutcome.Unreadable => {
+            s.cells[at].unreadable += 1
+            s.unreadable += 1
+        }
+        ReadOutcome.NoAnswer => {
+            s.cells[at].no_answer += 1
+            s.no_answer += 1
+        }
+        ReadOutcome.Gone => {
+            s.stop = .DiskGone
+            return
+        }
+        ReadOutcome.Other => {
+            s.stop = .ReadRefused { win32: r.win32 }
+            return
+        }
+    }
+    s.done += 1
+    if s.done == s.plan.count { s.stop = .Finished }
+}
+
+pub fn ScanState.cancel(mut s: ScanState) { if s.stop == ScanStop.Running { s.stop = .Cancelled } }
+
+/// Whole percent, rounded down, so that 100 appears only when every block was answered.
+pub fn ScanState.percent(s: ScanState) -> u64 {
+    if s.done == s.plan.count { return 100 }
+    // Dividing by the larger part first keeps very large disks from overflowing.
+    std.num.min(if s.plan.count > 1000000 { s.done / (s.plan.count / 100) } else { s.done * 100 / s.plan.count }, 99)
+}
+
+/// The result in one sentence. It never calls a disk healthy, and never blames it for a stopped scan.
+pub fn scan_result_label(s: ScanState) -> str {
+    let bad = s.unreadable + s.no_answer
+    if bad > 0 {
+        let what = "${s.unreadable} unreadable and ${s.no_answer} unanswered out of ${s.done} blocks read."
+        return "Problems found: $what Back up the files on this disk now."
+    }
+    match s.stop {
+        ScanStop.Running => "No read errors so far."
+        ScanStop.Finished => if s.plan.count == s.plan.total { "Every block could be read." } else { "No read errors in the ${s.done} blocks sampled. The rest of the disk was not read." }
+        ScanStop.Cancelled => "Stopped before the end. No read errors in the ${s.done} blocks read."
+        ScanStop.DiskGone => "The disk was disconnected during the scan. No read errors before that."
+        ScanStop.ReadRefused { win32 } => "Windows refused a read (error $win32), so the scan stopped. This says nothing about the disk's condition."
+        ScanStop.BadRecord => "The scan's answers were damaged, so it stopped. This says nothing about the disk's condition."
+    }
+}
+
+/// Shown before a scan. Reading a whole disk is hard work for one that is already failing.
+pub fn scan_warning(level: DiskHealth) -> Option<str> {
+    match level {
+        DiskHealth.Critical | DiskHealth.Caution => .Some("This disk already shows a health warning. Back up its files before scanning, because a long scan can make a failing disk worse.")
+        DiskHealth.Healthy | DiskHealth.Unknown => .None
+    }
+}

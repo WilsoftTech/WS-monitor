@@ -28,6 +28,7 @@ storage_worker.blood         the desktop program's background task and page stat
 ui/storage_pages.blood       storage page and disk details
 
 storage/smart.blood          checks the helper's reply, judges ATA health
+storage/scan.blood           surface scan plan, map and result. Not connected to a disk yet
 elevation.blood, elevation_native.c   start the helper with consent and receive one reply
 
 storage/helper/              separate program, the only code that runs as administrator
@@ -57,8 +58,8 @@ storage/probe/               read-only command-line probe
 
 | Phase | Addition |
 |---|---|
-| S03 | Test directly connected SATA disks without elevation. NVMe health, the NVMe error log and the elevated helper are done |
-| S04 | Scanner in its own worker, with a separate read-only data handle |
+| S04 | Scan mode in the elevated helper, with its own read-only data handle, and a worker in the app. The calculation core is done; see `storage-scan-design.md` |
+| Open from S03 | Test directly connected SATA disks without elevation |
 | S05 | Test-file engine, behind a separate write service |
 | S06 | Benchmark engine, sharing S05's file safety |
 | S07 | History, alerts, filesystem checks, reports |

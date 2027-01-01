@@ -1,0 +1,174 @@
+namespace wilsoft_storage
+
+// Invented disks and answers only.
+
+const TB: u64 = 1000204886016
+
+fn must_plan(mode: ScanMode, capacity: u64) -> ScanPlan {
+    let p = plan_scan(mode, capacity, 512)
+    assert p is .Some(_)
+    p ?? ScanPlan { mode: mode, capacity: 0, count: 0, total: 0 }
+}
+
+fn answer(p: ScanPlan, step: u64, win32: u32, micros: u32) -> ScanRecord {
+    let b = p.block(step) ?? ScanBlock { offset: 0, length: 0 }
+    ScanRecord { step: step, offset: b.offset, length: b.length.to_u32(), win32: win32, micros: micros }
+}
+
+fn scan_all(p: ScanPlan, bad: u64, win32: u32) -> ScanState {
+    let s = ScanState.new(p)
+    for i in 0..p.count { s.add(answer(p, i, if i == bad { win32 } else { 0 }, 900)) }
+    s
+}
+
+test "a full scan covers every byte once and stays inside the disk" {
+    for capacity in [512u64, 1048576, 1048576 + 512, 10 * 1048576 - 512] {
+        let p = must_plan(.Full, capacity)
+        let next: u64 = 0
+        for i in 0..p.count {
+            let .Some(b) = p.block(i) else { assert false; return }
+            assert b.offset == next && b.length > 0 && b.length % 512 == 0
+            next += b.length
+        }
+        assert next == capacity
+        assert p.block(p.count) is .None
+    }
+}
+
+test "a quick scan reads from the first block to the last without repeating" {
+    let p = must_plan(.Quick, TB)
+    assert p.count == QUICK_SCAN_BLOCKS && p.total > p.count
+    assert p.block(0) is .Some(first) && first.offset == 0
+    assert p.block(p.count - 1) is .Some(last) && last.offset + last.length == TB
+    for i in 1..p.count {
+        assert p.block(i - 1) is .Some(a) && p.block(i) is .Some(b) && b.offset > a.offset
+    }
+    let small = must_plan(.Quick, 5 * 1048576)
+    assert small.count == 5 && small.total == 5
+}
+
+test "sizes that cannot be trusted give no plan" {
+    assert plan_scan(.Full, 0, 512) is .None
+    assert plan_scan(.Full, 1000, 512) is .None
+    for sector in [0u64, 1, 256, 520, 3000, 2097152] { assert plan_scan(.Full, 2097152 * 3000, sector) is .None }
+    assert plan_scan(.Full, std.u64.MAX - 511, 512) is .None
+    assert plan_scan(.Full, 1 << 63, 512) is .None
+}
+
+test "the largest possible disk does not overflow" {
+    for mode in [ScanMode.Quick, ScanMode.Full] {
+        let p = must_plan(mode, (1u64 << 63) - 512)
+        let .Some(b) = p.block(p.count - 1) else { assert false; return }
+        assert b.offset + b.length == p.capacity
+        let s = ScanState.new(p)
+        assert s.cell_of(0) == 0 && s.cell_of(p.count - 1) == s.cells.len() - 1
+        s.done = p.count - 1
+        assert s.percent() == 99
+    }
+}
+
+test "every map square is used and holds neighbouring blocks" {
+    for blocks in [1u64, 2, 511, 512, 513, 1000, 1025] {
+        let s = ScanState.new(must_plan(.Full, blocks * 1048576))
+        let last: u64 = 0
+        for i in 0..blocks {
+            let c = s.cell_of(i)
+            assert c == last || c == last + 1
+            last = c
+        }
+        assert last == s.cells.len() - 1
+    }
+}
+
+test "a clean full scan finishes without calling the disk healthy" {
+    let s = scan_all(must_plan(.Full, 700 * 1048576), std.u64.MAX, 0)
+    assert s.stop == ScanStop.Finished && s.percent() == 100
+    assert s.bytes_read == 700 * 1048576 && s.slowest_micros == 900
+    assert scan_result_label(s) == "Every block could be read."
+}
+
+test "a clean quick scan says that it was a sample" {
+    let s = scan_all(must_plan(.Quick, TB), std.u64.MAX, 0)
+    assert s.stop == ScanStop.Finished
+    assert scan_result_label(s).contains("sampled")
+}
+
+test "an unreadable block is counted in its square and the scan goes on" {
+    let p = must_plan(.Full, 1024 * 1048576)
+    let s = scan_all(p, 600, 23)
+    assert s.stop == ScanStop.Finished && s.unreadable == 1 && s.done == 1024
+    assert s.cells[300].unreadable == 1 && s.cells[300].read == 1
+    assert s.bytes_read == 1023 * 1048576
+    assert scan_result_label(s).starts_with("Problems found: 1 unreadable")
+    let quiet = scan_all(p, 3, 1460)
+    assert quiet.no_answer == 1 && quiet.unreadable == 0
+    assert scan_result_label(quiet).contains("1 unanswered")
+}
+
+test "a stopped scan is never a verdict on the disk" {
+    let p = must_plan(.Full, 20 * 1048576)
+    let gone = scan_all(p, 5, 1167)
+    assert gone.stop == ScanStop.DiskGone && gone.done == 5 && gone.unreadable == 0
+    let refused = scan_all(p, 5, 5)
+    assert refused.stop == ScanStop.ReadRefused { win32: 5 } && refused.done == 5
+    let stopped = ScanState.new(p)
+    stopped.add(answer(p, 0, 0, 10))
+    stopped.cancel()
+    stopped.add(answer(p, 1, 23, 10))
+    assert stopped.stop == ScanStop.Cancelled && stopped.done == 1 && stopped.unreadable == 0
+    for s in [gone, refused, stopped] {
+        assert !scan_result_label(s).contains("Problems") && !scan_result_label(s).contains("Every block")
+    }
+    let finished = scan_all(p, std.u64.MAX, 0)
+    finished.cancel()
+    assert finished.stop == ScanStop.Finished
+}
+
+test "a problem found before a scan stops is still reported" {
+    let p = must_plan(.Full, 20 * 1048576)
+    let s = ScanState.new(p)
+    s.add(answer(p, 0, 1117, 10))
+    s.add(answer(p, 1, 1167, 10))
+    assert s.stop == ScanStop.DiskGone
+    assert scan_result_label(s).starts_with("Problems found")
+}
+
+test "a record that does not match the plan stops the scan" {
+    let p = must_plan(.Full, 20 * 1048576)
+    let good = answer(p, 0, 0, 10)
+    for r in [
+        ScanRecord { step: 1, ..good }
+        ScanRecord { offset: 512, ..good }
+        ScanRecord { length: 512, ..good }
+        ScanRecord { length: 0, ..good }
+    ] {
+        let s = ScanState.new(p)
+        s.add(r)
+        assert s.stop == ScanStop.BadRecord && s.done == 0
+    }
+    let twice = ScanState.new(p)
+    twice.add(good)
+    twice.add(good)
+    assert twice.stop == ScanStop.BadRecord && twice.done == 1
+}
+
+test "a scan record is read from exactly 32 bytes" {
+    let b = zeros(32)
+    b.put_u64_le(0, 7)
+    b.put_u64_le(8, 7340032)
+    b.put_u32_le(16, 1048576)
+    b.put_u32_le(20, 23)
+    b.put_u32_le(24, 1500)
+    assert parse_scan_record(b.view_of())? == ScanRecord { step: 7, offset: 7340032, length: 1048576, win32: 23, micros: 1500 }
+    assert (try parse_scan_record(zeros(31).view_of())) is .Err(_)
+    assert (try parse_scan_record(zeros(33).view_of())) is .Err(_)
+    b.put_u32_le(28, 1)
+    assert (try parse_scan_record(b.view_of())) is .Err(_)
+}
+
+test "a disk with a health warning asks for a backup before a scan" {
+    assert scan_warning(.Critical) is .Some(_)
+    assert scan_warning(.Caution) is .Some(_)
+    assert scan_warning(.Healthy) is .None
+    assert scan_warning(.Unknown) is .None
+}

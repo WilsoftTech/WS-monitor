@@ -4,7 +4,7 @@
 
 | Class | Contents | Status |
 |---|---|---|
-| A. Read-only diagnostics | Identity, health, partitions, read-only scanning | Metadata queries implemented. Scanning is S04 |
+| A. Read-only diagnostics | Identity, health, partitions, read-only scanning | Metadata queries implemented. Scanning is being built in S04 and cannot read a disk yet |
 | B. File writes | Capacity verification, write benchmarks | Not implemented. Needs approval for each device |
 | C. Destructive | Raw writes, format, partition changes, erase, firmware, forced dismount, repair | Prohibited. No code exists |
 
@@ -19,7 +19,7 @@
 
 ## Rules for later phases
 
-**Surface scan (S04)**
+**Surface scan (S04, see `storage-scan-design.md`)**
 - Uses a separate read-only data handle in an elevated helper. The zero-access path stays as it is.
 - Checks alignment, range and capacity before each read, with no addition that can overflow.
 - Never starts by itself. Recommends a backup first if health warnings exist.

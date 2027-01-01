@@ -27,7 +27,7 @@ The Phase 02 report recommends validating GPU counters and deciding on text rend
 - Configurable threshold alerts and local diagnostics export (JSON/CSV).
 - Custom Wilsoft Labs brand mark integration once official asset is supplied.
 
-## Storage Intelligence (S01 to S03 closed)
+## Storage Intelligence (S01 to S03 closed, S04 in progress)
 
 A separate track with phases S01 to S09. Each needs explicit approval. See `docs/storage-phase-s01-report.md` and `docs/storage-phase-s02-report.md`. Health rules are in `docs/storage-health-methodology.md`.
 
@@ -36,7 +36,7 @@ A separate track with phases S01 to S09. Each needs explicit approval. See `docs
 | S01 | Research, safety model, parsers, read-only probe |
 | S02 | Discovery, device events, storage overview |
 | S03 | Health diagnostics. Closed for development use. The elevated helper must be signed and installed before release; open items are in `docs/storage-phase-s03-report.md` |
-| S04 | Read-only surface scan |
+| S04 | Read-only surface scan. Calculation core done. Reading a disk needs a change to the elevated helper, awaiting approval; see `docs/storage-scan-design.md` |
 | S05 | Capacity and integrity verification |
 | S06 | Performance benchmark |
 | S07 | Filesystem checks, history, alerts, reports |
